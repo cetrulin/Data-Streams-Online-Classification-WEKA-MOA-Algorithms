@@ -48,10 +48,10 @@ public class GNG extends AbstractClusterer {
     public FloatOption alfaOption = new FloatOption("alfa", 'a', "Error reduction factor on insertion.", 0.5);
     public IntOption maxAgeOption = new IntOption("maxAge", 'm', "Maximum edge age.", 200);
     public FloatOption constantOption = new FloatOption("d", 'd', "Global error decay factor.", 0.995);
-    public FloatOption BepsilonOption = new FloatOption("epsilonB", 'Z', "Winner learning rate.", 0.2);
-    public FloatOption NepsilonOption = new FloatOption("epsilonN", 'K', "Neighbor learning rate.", 0.006);
+    public FloatOption BepsilonOption = new FloatOption("epsilonB", 'e', "Winner learning rate.", 0.2);
+    public FloatOption NepsilonOption = new FloatOption("epsilonN", 'n', "Neighbor learning rate.", 0.006);
     public IntOption stoppingCriteriaOption = new IntOption(
-            "stoppingCriteria", 'c', "Maximum interpolated units to create.", Integer.MAX_VALUE);
+            "stoppingCriteria", 'c', "Maximum interpolated units to create.", 100);
 
     private ArrayList<GUnit> S;
     private long instancesSeen;

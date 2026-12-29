@@ -17,9 +17,18 @@
  */
 package moa.classifiers.oisvm;
 
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.Random;
+import java.util.Set;
 import moa.classifiers.AbstractClassifier;
+import moa.classifiers.igngsvm.gng.GNG;
+import moa.classifiers.igngsvm.gng.GUnit;
 import moa.classifiers.ilvq.Ilvq;
 import moa.classifiers.ilvq.Prototipo;
 import moa.core.Measurement;
@@ -28,9 +37,11 @@ import moa.options.IntOption;
 import moa.options.WEKAClassOption;
 import weka.classifiers.Classifier;
 import weka.classifiers.UpdateableClassifier;
+import weka.core.Attribute;
 import weka.core.DenseInstance;
 import weka.core.Instance;
 import weka.core.Instances;
+import weka.filters.Filter;
 
 /**
  * Online Incremental Support Vector Machine (OI-SVM) for legacy MOA 2012 / Weka streams.
@@ -67,8 +78,8 @@ public class OISVM extends AbstractClassifier {
             "weka.classifiers.functions.LibSVM");
 
     public Classifier svm;
-    private ArrayList<Prototipo> G;
-    public ArrayList<Prototipo> SV;
+    private transient ArrayList<Prototipo> G;
+    public transient ArrayList<Prototipo> SV;
 
     public double sumOfReductionRatios = 0.0;
     public double meanReductionRatio = 0.0;
@@ -145,8 +156,9 @@ public class OISVM extends AbstractClassifier {
                     ilvq.lambdaOption = this.lambdaOption;
                     ilvq.maxAgeOption = this.maxAgeOption;
 
+                    Instances ilvqHeader = buildCanonicalClassLastHeader(header);
                     for (int i = 0; i < this.TS.numInstances(); i++) {
-                        ilvq.trainOnInstanceImpl(this.TS.get(i));
+                        ilvq.trainOnInstanceImpl(toCanonicalIlvqInstance(this.TS.get(i), ilvqHeader));
                     }
                     this.G = ilvq.getG();
 
@@ -172,7 +184,7 @@ public class OISVM extends AbstractClassifier {
                     buildClassifier(combined);
                     this.isClassificationEnabled = true;
 
-                    updateSupportVectors(header);
+                    updateSupportVectors(combined);
 
                     if (this.m_debug) {
                         System.out.println("OISVM block trained at instance " + this.numberInstances
@@ -234,34 +246,157 @@ public class OISVM extends AbstractClassifier {
         return out;
     }
 
+    private Instances buildCanonicalClassLastHeader(Instances header) {
+        int numAttrs = header.numAttributes();
+        int classIdx = header.classIndex();
+        if (classIdx == numAttrs - 1) {
+            return null;
+        }
+        ArrayList<Attribute> attrs = new ArrayList<Attribute>(numAttrs);
+        for (int a = 0; a < numAttrs; a++) {
+            if (a != classIdx) {
+                attrs.add((Attribute) header.attribute(a).copy());
+            }
+        }
+        if (classIdx >= 0 && classIdx < numAttrs) {
+            attrs.add((Attribute) header.attribute(classIdx).copy());
+        }
+        Instances canonHeader = new Instances(header.relationName() + "_ilvq", attrs, 0);
+        if (classIdx >= 0) {
+            canonHeader.setClassIndex(canonHeader.numAttributes() - 1);
+        }
+        return canonHeader;
+    }
+
+    private Instance toCanonicalIlvqInstance(Instance sample, Instances canonHeader) {
+        int numAttrs = sample.numAttributes();
+        if (canonHeader == null && sample instanceof DenseInstance) {
+            return sample;
+        }
+        Instances targetHeader = canonHeader != null ? canonHeader : sample.dataset();
+        double[] packed = new double[numAttrs];
+        int classIdx = sample.classIndex();
+        int pos = 0;
+        for (int a = 0; a < numAttrs; a++) {
+            if (a == classIdx) {
+                continue;
+            }
+            packed[pos++] = sample.value(a);
+        }
+        if (classIdx >= 0 && numAttrs > 0) {
+            packed[numAttrs - 1] = sample.classValue();
+        }
+        DenseInstance out = new DenseInstance(sample.weight(), packed);
+        out.setDataset(targetHeader);
+        return out;
+    }
+
+    private int countDistinctClasses(Instances data) {
+        Set<Integer> seen = new LinkedHashSet<Integer>();
+        for (int i = 0; i < data.numInstances(); i++) {
+            if (!data.get(i).classIsMissing()) {
+                seen.add((int) data.get(i).classValue());
+            }
+        }
+        return seen.size();
+    }
+
     /**
-     * Reconstructs dense Support Vectors from LibSVM's 1-based sparse {@code svm_node[][]} array.
+     * Reconstructs dense Support Vectors from {@code LibSVM} or Weka {@code SMO} models.
      */
-    private void updateSupportVectors(Instances header) {
+    private void updateSupportVectors(Instances trainingSet) {
+        ArrayList<Prototipo> priorSV = new ArrayList<Prototipo>(this.SV);
         this.SV.clear();
-        if (this.svm == null) {
+        if (this.svm == null || trainingSet == null || trainingSet.numInstances() == 0) {
             return;
         }
+        if (!extractSupportVectorsFromLibSVM(trainingSet)) {
+            extractSupportVectorsFromSMO(trainingSet);
+        }
+        if (this.SV.isEmpty() && !priorSV.isEmpty() && countDistinctClasses(trainingSet) < 2) {
+            this.SV.addAll(priorSV);
+        }
+    }
+
+    private boolean extractSupportVectorsFromLibSVM(Instances trainingSet) {
         try {
             Field modelField = findField(this.svm.getClass(), "m_Model");
             if (modelField == null) {
-                return;
+                return false;
             }
             modelField.setAccessible(true);
             Object libSvmModel = modelField.get(this.svm);
             if (libSvmModel == null) {
-                return;
+                return true;
             }
 
             int[] label = (int[]) getField(libSvmModel, "label");
             int[] nSV = (int[]) getField(libSvmModel, "nSV");
             Object[][] svNodes = (Object[][]) getField(libSvmModel, "SV");
             if (label == null || nSV == null || svNodes == null) {
-                return;
+                return true;
             }
 
-            int numAttrs = header.numAttributes();
-            int classIdx = header.classIndex();
+            Filter ntb = (Filter) getField(this.svm, "m_NominalToBinary");
+            Filter flt = (Filter) getField(this.svm, "m_Filter");
+            if (ntb != null || flt != null) {
+                Filter rmv = Boolean.TRUE.equals(getField(this.svm, "m_noReplaceMissingValues"))
+                        ? null
+                        : (Filter) getField(this.svm, "m_ReplaceMissingValues");
+                int nTrain = trainingSet.numInstances();
+                double[][] filteredTrain = new double[nTrain][];
+                int filteredAttrs = 0;
+                for (int k = 0; k < nTrain; k++) {
+                    Instance curr = (Instance) trainingSet.instance(k).copy();
+                    if (rmv != null) {
+                        rmv.input(curr);
+                        rmv.batchFinished();
+                        curr = rmv.output();
+                    }
+                    if (ntb != null) {
+                        ntb.input(curr);
+                        ntb.batchFinished();
+                        curr = ntb.output();
+                    }
+                    if (flt != null) {
+                        flt.input(curr);
+                        flt.batchFinished();
+                        curr = flt.output();
+                    }
+                    filteredAttrs = curr.numAttributes();
+                    int fClassIdx = curr.classIndex();
+                    double[] fVec = new double[filteredAttrs];
+                    for (int a = 0; a < filteredAttrs; a++) {
+                        if (a != fClassIdx && !curr.isMissing(a)) {
+                            fVec[a] = curr.value(a);
+                        }
+                    }
+                    filteredTrain[k] = fVec;
+                }
+
+                boolean[] used = new boolean[nTrain];
+                for (int i = 0; i < svNodes.length; i++) {
+                    int svClass = resolveLibSvmClass(i, nSV, label);
+                    double[] svFiltered = new double[filteredAttrs];
+                    for (int j = 0; j < svNodes[i].length; j++) {
+                        Object node = svNodes[i][j];
+                        int attrIdx = ((Number) getField(node, "index")).intValue() - 1;
+                        if (attrIdx >= 0 && attrIdx < filteredAttrs) {
+                            svFiltered[attrIdx] = ((Number) getField(node, "value")).doubleValue();
+                        }
+                    }
+                    int bestIdx = matchFilteredTrainingRow(svFiltered, svClass, trainingSet, filteredTrain, used);
+                    if (bestIdx >= 0) {
+                        used[bestIdx] = true;
+                        Instance origInst = trainingSet.instance(bestIdx);
+                        this.SV.add(new Prototipo(GNG.extractFeatures(origInst), svClass));
+                    }
+                }
+                return true;
+            }
+
+            int numAttrs = trainingSet.numAttributes();
+            int classIdx = trainingSet.classIndex();
             int featLen = classIdx >= 0 ? (numAttrs - 1) : numAttrs;
 
             for (int i = 0; i < svNodes.length; i++) {
@@ -280,22 +415,204 @@ public class OISVM extends AbstractClassifier {
                     }
                 }
 
-                int svClass = 0;
-                int previous = 0;
-                for (int c = 0; c < nSV.length; c++) {
-                    if (i < previous + nSV[c]) {
-                        svClass = label[c];
-                        break;
-                    }
-                    previous += nSV[c];
-                }
+                int svClass = resolveLibSvmClass(i, nSV, label);
                 this.SV.add(new Prototipo(dense, svClass));
             }
+            return true;
         } catch (Exception e) {
             if (this.m_debug) {
                 e.printStackTrace();
             }
+            return false;
         }
+    }
+
+    private int resolveLibSvmClass(int svIndex, int[] nSV, int[] label) {
+        int previous = 0;
+        for (int c = 0; c < nSV.length; c++) {
+            if (svIndex < previous + nSV[c]) {
+                return label[c];
+            }
+            previous += nSV[c];
+        }
+        return 0;
+    }
+
+    private int matchFilteredTrainingRow(
+            double[] svFiltered, int svClass, Instances trainingSet, double[][] filteredTrain, boolean[] used) {
+        int bestUnused = -1;
+        double bestUnusedDist = Double.POSITIVE_INFINITY;
+        int bestAny = -1;
+        double bestAnyDist = Double.POSITIVE_INFINITY;
+        for (int k = 0; k < filteredTrain.length; k++) {
+            Instance cand = trainingSet.instance(k);
+            if (cand.classIsMissing() || (int) cand.classValue() != svClass) {
+                continue;
+            }
+            double distSq = GUnit.distSquared(svFiltered, filteredTrain[k]);
+            if (distSq < bestAnyDist) {
+                bestAnyDist = distSq;
+                bestAny = k;
+            }
+            if (!used[k] && distSq < bestUnusedDist) {
+                bestUnusedDist = distSq;
+                bestUnused = k;
+                if (distSq == 0.0) {
+                    return k;
+                }
+            }
+        }
+        return bestUnused >= 0 ? bestUnused : bestAny;
+    }
+
+    private boolean extractSupportVectorsFromSMO(Instances trainingSet) {
+        try {
+            Field classifiersField = findField(this.svm.getClass(), "m_classifiers");
+            if (classifiersField == null) {
+                return false;
+            }
+            classifiersField.setAccessible(true);
+            Object[][] grid = (Object[][]) classifiersField.get(this.svm);
+            if (grid == null) {
+                return false;
+            }
+
+            boolean checksTurnedOff = Boolean.TRUE.equals(getField(this.svm, "m_checksTurnedOff"));
+            Number seedObj = (Number) getField(this.svm, "m_randomSeed");
+            int smoSeed = seedObj != null ? seedObj.intValue() : 1;
+
+            int numClasses = trainingSet.numClasses();
+            ArrayList<Attribute> idxAttr = new ArrayList<Attribute>(1);
+            idxAttr.add(new Attribute("origIdx"));
+            Instances idxHeader = new Instances("idx", idxAttr, 0);
+            Instances[] subsets = new Instances[numClasses];
+            for (int c = 0; c < numClasses; c++) {
+                subsets[c] = new Instances(idxHeader, trainingSet.numInstances());
+            }
+
+            int nTrain = trainingSet.numInstances();
+            for (int orig = 0; orig < nTrain; orig++) {
+                Instance row = trainingSet.instance(orig);
+                if (!checksTurnedOff && (row.classIsMissing() || row.weight() <= 0.0)) {
+                    continue;
+                }
+                int cls = (int) row.classValue();
+                if (cls >= 0 && cls < numClasses) {
+                    subsets[cls].add(new DenseInstance(1.0, new double[] {orig}));
+                }
+            }
+
+            Random rand = new Random(smoSeed);
+            Set<Integer> indices = new LinkedHashSet<Integer>();
+            for (int i = 0; i < numClasses; i++) {
+                for (int j = i + 1; j < numClasses; j++) {
+                    Instances pair =
+                            new Instances(idxHeader, subsets[i].numInstances() + subsets[j].numInstances());
+                    for (int k = 0; k < subsets[i].numInstances(); k++) {
+                        pair.add(subsets[i].instance(k));
+                    }
+                    for (int k = 0; k < subsets[j].numInstances(); k++) {
+                        pair.add(subsets[j].instance(k));
+                    }
+                    pair.compactify();
+                    pair.randomize(rand);
+
+                    if (i >= grid.length || grid[i] == null || j >= grid[i].length) {
+                        continue;
+                    }
+                    Object binSmo = grid[i][j];
+                    if (binSmo == null) {
+                        continue;
+                    }
+
+                    int nPair = pair.numInstances();
+                    Field svSetField = findField(binSmo.getClass(), "m_supportVectors");
+                    Object svSet = null;
+                    if (svSetField != null) {
+                        svSetField.setAccessible(true);
+                        svSet = svSetField.get(binSmo);
+                    }
+                    if (svSet != null) {
+                        Method getNext = svSet.getClass().getMethod("getNext", int.class);
+                        int idx = ((Integer) getNext.invoke(svSet, -1)).intValue();
+                        while (idx != -1) {
+                            if (idx >= 0 && idx < nPair) {
+                                indices.add((int) pair.instance(idx).value(0));
+                            }
+                            idx = ((Integer) getNext.invoke(svSet, idx)).intValue();
+                        }
+                    } else {
+                        Field alphaField = findField(binSmo.getClass(), "m_alpha");
+                        if (alphaField != null) {
+                            alphaField.setAccessible(true);
+                            double[] alphas = (double[]) alphaField.get(binSmo);
+                            if (alphas != null) {
+                                int limit = Math.min(alphas.length, nPair);
+                                for (int idx = 0; idx < limit; idx++) {
+                                    if (alphas[idx] > 0.0) {
+                                        indices.add((int) pair.instance(idx).value(0));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (Integer origIdx : indices) {
+                Instance svInst = trainingSet.instance(origIdx.intValue());
+                this.SV.add(new Prototipo(GNG.extractFeatures(svInst), (int) svInst.classValue()));
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void writeObject(ObjectOutputStream out) throws IOException {
+        out.defaultWriteObject();
+        writePrototipoList(out, this.G);
+        writePrototipoList(out, this.SV);
+    }
+
+    private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+        in.defaultReadObject();
+        this.G = readPrototipoList(in);
+        this.SV = readPrototipoList(in);
+    }
+
+    private static void writePrototipoList(ObjectOutputStream out, ArrayList<Prototipo> list) throws IOException {
+        if (list == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(list.size());
+        for (int i = 0; i < list.size(); i++) {
+            Prototipo p = list.get(i);
+            out.writeInt(p.getClase());
+            int len = p.w != null ? p.w.length : 0;
+            out.writeInt(len);
+            for (int k = 0; k < len; k++) {
+                out.writeDouble(p.w[k]);
+            }
+        }
+    }
+
+    private static ArrayList<Prototipo> readPrototipoList(ObjectInputStream in) throws IOException {
+        int size = in.readInt();
+        if (size < 0) {
+            return null;
+        }
+        ArrayList<Prototipo> list = new ArrayList<Prototipo>(size);
+        for (int i = 0; i < size; i++) {
+            int cls = in.readInt();
+            int len = in.readInt();
+            double[] weights = new double[len];
+            for (int k = 0; k < len; k++) {
+                weights[k] = in.readDouble();
+            }
+            list.add(new Prototipo(weights, cls));
+        }
+        return list;
     }
 
     private Field findField(Class<?> cls, String name) {

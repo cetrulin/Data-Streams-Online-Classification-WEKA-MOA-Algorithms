@@ -22,6 +22,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
+import java.util.Random;
 import java.util.Set;
 import moa.classifiers.AbstractClassifier;
 import moa.classifiers.igngsvm.gng.GNG;
@@ -49,10 +50,9 @@ import weka.filters.supervised.instance.WilsonEditing;
  * classifier ({@code LibSVM} by default, or {@code SMO}) trained incrementally
  * over data blocks.</p>
  *
- * <p>Reference: Andres L. Suarez-Cetrulo, Alejandro Cervantes. Incremental
- * online learning in non-stationary environments with Support Vector Machines
- * and Growing Neural Gas. Neurocomputing, 265:155-168, 2017.
- * DOI: 10.1016/j.neucom.2016.12.093.</p>
+ * <p>Reference: Andres L. Suarez-Cetrulo, Alejandro Cervantes. An online
+ * classification algorithm for large scale data streams: iGNGSVM.
+ * Neurocomputing, 262:67-76, 2017. DOI: 10.1016/j.neucom.2016.12.093.</p>
  *
  * @author Andres L. Suarez-Cetrulo
  */
@@ -332,13 +332,21 @@ public class IGNGSVM extends AbstractClassifier {
             if (wilsonPasses > 0) {
                 if (wilsonMode == 1) {
                     // Subpopulation mode filters inheritedSVs against fixed current prototypes S* and returns S* U retained SVs.
+                    int classesBefore = countDistinctClassesUnion(Temp, inheritedSVs);
                     WilsonEditing filterW = new WilsonEditing();
                     filterW.setDebug(this.m_debug);
                     filterW.setNearestNeighbors(this.wilsonNeighborsOption.getValue());
                     filterW.setWilsonMode(1);
                     filterW.setWilsonSubPopulation(inheritedSVs);
                     filterW.setInputFormat(Temp);
-                    Temp = Filter.useFilter(Temp, filterW);
+                    Instances edited = Filter.useFilter(Temp, filterW);
+                    if (countDistinctClasses(edited) >= Math.min(2, classesBefore)) {
+                        Temp = edited;
+                    } else {
+                        for (int i = 0; i < inheritedSVs.numInstances(); i++) {
+                            Temp.add(inheritedSVs.get(i));
+                        }
+                    }
                 } else {
                     for (int pass = 0; pass < wilsonPasses; pass++) {
                         WilsonEditing filterW = new WilsonEditing();
@@ -372,6 +380,7 @@ public class IGNGSVM extends AbstractClassifier {
                         + Temp.numInstances() + ", SVs=" + this.SV.size() + ")");
             }
         } finally {
+            this.S.clear();
             this.instancesBuffer = new Instances(header, 0);
             this.isBufferStoring = true;
         }
@@ -396,6 +405,21 @@ public class IGNGSVM extends AbstractClassifier {
         for (int i = 0; i < data.numInstances(); i++) {
             if (!data.get(i).classIsMissing()) {
                 seen.add((int) data.get(i).classValue());
+            }
+        }
+        return seen.size();
+    }
+
+    private int countDistinctClassesUnion(Instances first, Instances second) {
+        Set<Integer> seen = new LinkedHashSet<Integer>();
+        for (int i = 0; i < first.numInstances(); i++) {
+            if (!first.get(i).classIsMissing()) {
+                seen.add((int) first.get(i).classValue());
+            }
+        }
+        for (int i = 0; i < second.numInstances(); i++) {
+            if (!second.get(i).classIsMissing()) {
+                seen.add((int) second.get(i).classValue());
             }
         }
         return seen.size();
@@ -452,20 +476,23 @@ public class IGNGSVM extends AbstractClassifier {
     }
 
     private void updateSupportVectors(Instances trainingSet) {
+        ArrayList<GUnit> priorSV = new ArrayList<GUnit>(this.SV);
         this.SV.clear();
         if (this.svm == null || trainingSet == null || trainingSet.numInstances() == 0) {
             return;
         }
-        if (extractSupportVectorsFromLibSVM(trainingSet)) {
-            return;
+        if (!extractSupportVectorsFromLibSVM(trainingSet)) {
+            extractSupportVectorsFromSMO(trainingSet);
         }
-        extractSupportVectorsFromSMO(trainingSet);
+        if (this.SV.isEmpty() && !priorSV.isEmpty() && countDistinctClasses(trainingSet) < 2) {
+            this.SV.addAll(priorSV);
+        }
     }
 
     /**
      * Reconstructs dense Support Vectors from LibSVM's 1-based sparse {@code svm_node[][]} array.
      */
-    private boolean extractSupportVectorsFromLibSVM(Instances header) {
+    private boolean extractSupportVectorsFromLibSVM(Instances trainingSet) {
         try {
             Field modelField = findField(this.svm.getClass(), "m_Model");
             if (modelField == null) {
@@ -484,8 +511,66 @@ public class IGNGSVM extends AbstractClassifier {
                 return true;
             }
 
-            int numAttrs = header.numAttributes();
-            int classIdx = header.classIndex();
+            Filter ntb = (Filter) getField(this.svm, "m_NominalToBinary");
+            Filter flt = (Filter) getField(this.svm, "m_Filter");
+            if (ntb != null || flt != null) {
+                Filter rmv = Boolean.TRUE.equals(getField(this.svm, "m_noReplaceMissingValues"))
+                        ? null
+                        : (Filter) getField(this.svm, "m_ReplaceMissingValues");
+                int nTrain = trainingSet.numInstances();
+                double[][] filteredTrain = new double[nTrain][];
+                int filteredAttrs = 0;
+                for (int k = 0; k < nTrain; k++) {
+                    Instance curr = (Instance) trainingSet.instance(k).copy();
+                    if (rmv != null) {
+                        rmv.input(curr);
+                        rmv.batchFinished();
+                        curr = rmv.output();
+                    }
+                    if (ntb != null) {
+                        ntb.input(curr);
+                        ntb.batchFinished();
+                        curr = ntb.output();
+                    }
+                    if (flt != null) {
+                        flt.input(curr);
+                        flt.batchFinished();
+                        curr = flt.output();
+                    }
+                    filteredAttrs = curr.numAttributes();
+                    int fClassIdx = curr.classIndex();
+                    double[] fVec = new double[filteredAttrs];
+                    for (int a = 0; a < filteredAttrs; a++) {
+                        if (a != fClassIdx && !curr.isMissing(a)) {
+                            fVec[a] = curr.value(a);
+                        }
+                    }
+                    filteredTrain[k] = fVec;
+                }
+
+                boolean[] used = new boolean[nTrain];
+                for (int i = 0; i < svNodes.length; i++) {
+                    int svClass = resolveLibSvmClass(i, nSV, label);
+                    double[] svFiltered = new double[filteredAttrs];
+                    for (int j = 0; j < svNodes[i].length; j++) {
+                        Object node = svNodes[i][j];
+                        int attrIdx = ((Number) getField(node, "index")).intValue() - 1;
+                        if (attrIdx >= 0 && attrIdx < filteredAttrs) {
+                            svFiltered[attrIdx] = ((Number) getField(node, "value")).doubleValue();
+                        }
+                    }
+                    int bestIdx = matchFilteredTrainingRow(svFiltered, svClass, trainingSet, filteredTrain, used);
+                    if (bestIdx >= 0) {
+                        used[bestIdx] = true;
+                        Instance origInst = trainingSet.instance(bestIdx);
+                        this.SV.add(new GUnit(GNG.extractFeatures(origInst), svClass));
+                    }
+                }
+                return true;
+            }
+
+            int numAttrs = trainingSet.numAttributes();
+            int classIdx = trainingSet.classIndex();
             int featLen = classIdx >= 0 ? (numAttrs - 1) : numAttrs;
 
             for (int i = 0; i < svNodes.length; i++) {
@@ -504,21 +589,51 @@ public class IGNGSVM extends AbstractClassifier {
                     }
                 }
 
-                int svClass = 0;
-                int offset = 0;
-                for (int c = 0; c < nSV.length; c++) {
-                    if (i < offset + nSV[c]) {
-                        svClass = label[c];
-                        break;
-                    }
-                    offset += nSV[c];
-                }
+                int svClass = resolveLibSvmClass(i, nSV, label);
                 this.SV.add(new GUnit(dense, svClass));
             }
             return true;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private int resolveLibSvmClass(int svIndex, int[] nSV, int[] label) {
+        int offset = 0;
+        for (int c = 0; c < nSV.length; c++) {
+            if (svIndex < offset + nSV[c]) {
+                return label[c];
+            }
+            offset += nSV[c];
+        }
+        return 0;
+    }
+
+    private int matchFilteredTrainingRow(
+            double[] svFiltered, int svClass, Instances trainingSet, double[][] filteredTrain, boolean[] used) {
+        int bestUnused = -1;
+        double bestUnusedDist = Double.POSITIVE_INFINITY;
+        int bestAny = -1;
+        double bestAnyDist = Double.POSITIVE_INFINITY;
+        for (int k = 0; k < filteredTrain.length; k++) {
+            Instance cand = trainingSet.instance(k);
+            if (cand.classIsMissing() || (int) cand.classValue() != svClass) {
+                continue;
+            }
+            double distSq = GUnit.distSquared(svFiltered, filteredTrain[k]);
+            if (distSq < bestAnyDist) {
+                bestAnyDist = distSq;
+                bestAny = k;
+            }
+            if (!used[k] && distSq < bestUnusedDist) {
+                bestUnusedDist = distSq;
+                bestUnused = k;
+                if (distSq == 0.0) {
+                    return k;
+                }
+            }
+        }
+        return bestUnused >= 0 ? bestUnused : bestAny;
     }
 
     private boolean extractSupportVectorsFromSMO(Instances trainingSet) {
@@ -533,16 +648,55 @@ public class IGNGSVM extends AbstractClassifier {
                 return false;
             }
 
-            Set<Integer> indices = new LinkedHashSet<Integer>();
+            boolean checksTurnedOff = Boolean.TRUE.equals(getField(this.svm, "m_checksTurnedOff"));
+            Number seedObj = (Number) getField(this.svm, "m_randomSeed");
+            int smoSeed = seedObj != null ? seedObj.intValue() : 1;
+
+            int numClasses = trainingSet.numClasses();
+            ArrayList<weka.core.Attribute> idxAttr = new ArrayList<weka.core.Attribute>(1);
+            idxAttr.add(new weka.core.Attribute("origIdx"));
+            Instances idxHeader = new Instances("idx", idxAttr, 0);
+            Instances[] subsets = new Instances[numClasses];
+            for (int c = 0; c < numClasses; c++) {
+                subsets[c] = new Instances(idxHeader, trainingSet.numInstances());
+            }
+
             int nTrain = trainingSet.numInstances();
-            for (Object[] row : grid) {
-                if (row == null) {
+            for (int orig = 0; orig < nTrain; orig++) {
+                Instance row = trainingSet.instance(orig);
+                if (!checksTurnedOff && (row.classIsMissing() || row.weight() <= 0.0)) {
                     continue;
                 }
-                for (Object binSmo : row) {
+                int cls = (int) row.classValue();
+                if (cls >= 0 && cls < numClasses) {
+                    subsets[cls].add(new DenseInstance(1.0, new double[] {orig}));
+                }
+            }
+
+            Random rand = new Random(smoSeed);
+            Set<Integer> indices = new LinkedHashSet<Integer>();
+            for (int i = 0; i < numClasses; i++) {
+                for (int j = i + 1; j < numClasses; j++) {
+                    Instances pair =
+                            new Instances(idxHeader, subsets[i].numInstances() + subsets[j].numInstances());
+                    for (int k = 0; k < subsets[i].numInstances(); k++) {
+                        pair.add(subsets[i].instance(k));
+                    }
+                    for (int k = 0; k < subsets[j].numInstances(); k++) {
+                        pair.add(subsets[j].instance(k));
+                    }
+                    pair.compactify();
+                    pair.randomize(rand);
+
+                    if (i >= grid.length || grid[i] == null || j >= grid[i].length) {
+                        continue;
+                    }
+                    Object binSmo = grid[i][j];
                     if (binSmo == null) {
                         continue;
                     }
+
+                    int nPair = pair.numInstances();
                     Field svSetField = findField(binSmo.getClass(), "m_supportVectors");
                     Object svSet = null;
                     if (svSetField != null) {
@@ -553,8 +707,8 @@ public class IGNGSVM extends AbstractClassifier {
                         Method getNext = svSet.getClass().getMethod("getNext", int.class);
                         int idx = ((Integer) getNext.invoke(svSet, -1)).intValue();
                         while (idx != -1) {
-                            if (idx >= 0 && idx < nTrain) {
-                                indices.add(idx);
+                            if (idx >= 0 && idx < nPair) {
+                                indices.add((int) pair.instance(idx).value(0));
                             }
                             idx = ((Integer) getNext.invoke(svSet, idx)).intValue();
                         }
@@ -564,10 +718,10 @@ public class IGNGSVM extends AbstractClassifier {
                             alphaField.setAccessible(true);
                             double[] alphas = (double[]) alphaField.get(binSmo);
                             if (alphas != null) {
-                                int limit = Math.min(alphas.length, nTrain);
+                                int limit = Math.min(alphas.length, nPair);
                                 for (int idx = 0; idx < limit; idx++) {
                                     if (alphas[idx] > 0.0) {
-                                        indices.add(idx);
+                                        indices.add((int) pair.instance(idx).value(0));
                                     }
                                 }
                             }
@@ -575,8 +729,8 @@ public class IGNGSVM extends AbstractClassifier {
                     }
                 }
             }
-            for (Integer idx : indices) {
-                Instance svInst = trainingSet.get(idx.intValue());
+            for (Integer origIdx : indices) {
+                Instance svInst = trainingSet.instance(origIdx.intValue());
                 this.SV.add(new GUnit(GNG.extractFeatures(svInst), (int) svInst.classValue()));
             }
             return true;

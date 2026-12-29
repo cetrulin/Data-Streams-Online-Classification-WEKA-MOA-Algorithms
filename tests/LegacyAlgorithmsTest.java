@@ -19,10 +19,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import moa.classifiers.igngsvm.IGNGSVM;
 import moa.classifiers.igngsvm.gng.GNG;
+import moa.classifiers.igngsvm.gng.GUnit;
+import moa.classifiers.ilvq.Prototipo;
 import moa.classifiers.oisvm.OISVM;
 import moa.streams.generators.AgrawalGenerator;
+import moa.streams.generators.RandomRBFGenerator;
 import moa.streams.generators.SEAGenerator;
 import weka.core.Attribute;
 import weka.core.DenseInstance;
@@ -58,6 +63,15 @@ public class LegacyAlgorithmsTest {
         GNG gngCopy = (GNG) gng.copy();
         assert gngCopy.getS().size() == gng.getS().size() && gng.getS().size() >= 5
                 : "GNG cycle-free serialization failed";
+        assert gng.BepsilonOption.getCLIChar() == 'e'
+                && gng.NepsilonOption.getCLIChar() == 'n'
+                && gng.stoppingCriteriaOption.getValue() == 100
+                : "Standalone GNG CLI options drifted from master";
+        GUnit uA = new GUnit(new double[] {0.0, 0.0}, 0);
+        GUnit uB = new GUnit(new double[] {1.0, 1.0}, 0);
+        uA.addNeighbor(uB);
+        uA.neighbors.get(0).age = 5;
+        assert uA.purgeGEdgesAndCheck(5) && uA.neighbors.isEmpty() : "Expected age >= maxAge edge pruning";
 
         // 2. WilsonEditing Mode 1 preserves subpopulation flag and filters only subpopulation
         ArrayList<Attribute> attrs = new ArrayList<Attribute>();
@@ -155,6 +169,10 @@ public class LegacyAlgorithmsTest {
             assert !oisvm.SV.isEmpty() : "Expected retained LibSVM Support Vectors in OISVM";
             assert oisvm.SV.get(0).w.length == 3 : "Expected full 3D dense SV vector even with zero features";
             assert (100.0 * correctOisvm / 150.0) > 70.0 : "Unexpected low OISVM accuracy";
+            OISVM oisvmCopy = (OISVM) oisvm.copy();
+            assert oisvmCopy.SV.size() == oisvm.SV.size() : "OISVM.copy() failed to preserve Prototipo SVs";
+            assert Arrays.equals(oisvm.getVotesForInstance(data[0]), oisvmCopy.getVotesForInstance(data[0]))
+                    : "OISVM.copy() vote mismatch";
 
             // 5. OISVM nominal-attribute clamping on AgrawalGenerator + NaN/Infinity guard in IGNGSVM & OISVM
             Instance nanInst = (Instance) data[0].copy();
@@ -188,9 +206,91 @@ public class LegacyAlgorithmsTest {
                 oisvmNominal.trainOnInstance(agInst);
             }
             assert !oisvmNominal.SV.isEmpty() : "Expected OISVM to build LibSVM cleanly on nominal Agrawal attributes";
+            for (Prototipo sv : oisvmNominal.SV) {
+                assert sv.w.length == 9 : "Expected 9 unbinarized Agrawal features";
+                // elevel (slot 3) has 5 values [0..4], car (slot 4) has 20 [0..19], zipcode (slot 5) has 9 [0..8]
+                assert sv.w[3] >= 0.0 && sv.w[3] <= 4.0 : "Corrupted nominal elevel in SV: " + sv.w[3];
+                assert sv.w[4] >= 0.0 && sv.w[4] <= 19.0 : "Corrupted nominal car in SV: " + sv.w[4];
+                assert sv.w[5] >= 0.0 && sv.w[5] <= 8.0 : "Corrupted nominal zipcode in SV: " + sv.w[5];
+                assert sv.w[6] > 1000.0 : "Expected unbinarized hvalue > 1000 in slot 6, got " + sv.w[6];
+            }
+
+            RandomRBFGenerator rbf3 = new RandomRBFGenerator();
+            rbf3.numClassesOption.setValue(3);
+            rbf3.modelRandomSeedOption.setValue(7);
+            rbf3.instanceRandomSeedOption.setValue(7);
+            rbf3.prepareForUse();
+
+            IGNGSVM smoMc = new IGNGSVM();
+            smoMc.blocksSizeOption.setValue(90);
+            smoMc.lambdaOption.setValue(5);
+            smoMc.baseLearnerOption.setValueViaCLIString(
+                    "weka.classifiers.functions.SMO -C 1.0 -K weka.classifiers.functions.supportVector.RBFKernel");
+            smoMc.prepareForUse();
+            smoMc.resetLearning();
+
+            OISVM oisvmSmo = new OISVM();
+            oisvmSmo.tsOption.setValue(90);
+            oisvmSmo.baseLearnerOption.setValueViaCLIString(
+                    "weka.classifiers.functions.SMO -C 1.0 -K weka.classifiers.functions.supportVector.RBFKernel");
+            oisvmSmo.prepareForUse();
+            oisvmSmo.resetLearning();
+
+            for (int i = 0; i < 180; i++) {
+                Instance rInst = (Instance) rbf3.nextInstance().copy();
+                smoMc.trainOnInstance(rInst);
+                oisvmSmo.trainOnInstance(rInst);
+            }
+            Set<Integer> igngClasses = new HashSet<Integer>();
+            for (GUnit u : smoMc.SV) {
+                igngClasses.add(u.getLabel());
+            }
+            assert igngClasses.size() == 3 : "Expected SMO SVs across all 3 classes in IGNGSVM, got " + igngClasses;
+            assert !oisvmSmo.SV.isEmpty() : "Expected SMO SVs extracted in OISVM";
+
+            ArrayList<Attribute> cfAttrs = new ArrayList<Attribute>();
+            cfAttrs.add(new Attribute("label", Arrays.asList("0", "1")));
+            cfAttrs.add(new Attribute("f1"));
+            cfAttrs.add(new Attribute("f2"));
+            Instances cfHeader = new Instances("cf", cfAttrs, 0);
+            cfHeader.setClassIndex(0);
+            OISVM cfOisvm = new OISVM();
+            cfOisvm.tsOption.setValue(20);
+            cfOisvm.lambdaOption.setValue(4);
+            cfOisvm.prepareForUse();
+            cfOisvm.resetLearning();
+            for (int i = 0; i < 20; i++) {
+                int cls = i % 2;
+                double base = cls == 0 ? -10.0 : 10.0;
+                DenseInstance di = new DenseInstance(1.0, new double[] {cls, base + 0.1 * i, base - 0.1 * i});
+                di.setDataset(cfHeader);
+                cfOisvm.trainOnInstance(di);
+            }
+            assert !cfOisvm.SV.isEmpty() && Math.abs(cfOisvm.SV.get(0).w[0]) > 5.0
+                    : "Class-first (-c 1) OISVM leaked class index into feature 1";
+
+            smoMc.svInheritanceOption.setValue(2);
+            int svBeforeUnaryIgng = smoMc.SV.size();
+            for (int i = 0; i < 90; i++) {
+                Instance unaryMc = (Instance) rbf3.nextInstance().copy();
+                unaryMc.setClassValue(0.0);
+                smoMc.trainOnInstance(unaryMc);
+            }
+            assert smoMc.SV.size() == svBeforeUnaryIgng
+                    : "Single-class SMO block without SV inheritance must retain prior SVs";
+
+            for (int i = 0; i < 20; i++) {
+                DenseInstance unaryRow = new DenseInstance(1.0, new double[] {0, -10.0 + 0.05 * i, -10.0});
+                unaryRow.setDataset(cfHeader);
+                cfOisvm.trainOnInstance(unaryRow);
+            }
+            assert !cfOisvm.SV.isEmpty() : "Unary OISVM block must not wipe SVs";
         } finally {
             System.setOut(origOut);
         }
+        String outStr = captured.toString("UTF-8");
+        assert !outStr.contains("IGNGSVM") && !outStr.contains("OISVM") && !outStr.contains("Wilson")
+                : "Unexpected default stdout spam from algorithms: " + outStr;
 
         System.out.println("All legacy WEKA-MOA tests passed.");
     }

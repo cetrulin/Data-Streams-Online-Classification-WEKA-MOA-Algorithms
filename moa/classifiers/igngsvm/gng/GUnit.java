@@ -134,7 +134,7 @@ public class GUnit implements Serializable {
         boolean removedAny = false;
         for (int i = 0; i < this.neighbors.size(); i++) {
             GEdge current = this.neighbors.get(i);
-            if (current.age > maxAge) {
+            if (current.age >= maxAge) {
                 GUnit other = (current.p0 != this) ? current.p0 : current.p1;
                 other.neighbors.remove(current);
                 this.neighbors.remove(i);

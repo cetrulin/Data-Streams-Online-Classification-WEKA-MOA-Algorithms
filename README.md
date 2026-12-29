@@ -5,7 +5,7 @@
 
 Legacy MOA 2012 (`weka.core.Instance`, `moa.options.*`) and Weka 3.7 implementations used in:
 
-> Andres L. Suarez-Cetrulo, Alejandro Cervantes. *Incremental online learning in non-stationary environments with Support Vector Machines and Growing Neural Gas*. Neurocomputing, 265:155-168, 2017. DOI: [10.1016/j.neucom.2016.12.093](https://doi.org/10.1016/j.neucom.2016.12.093).
+> Andres L. Suarez-Cetrulo, Alejandro Cervantes. *An online classification algorithm for large scale data streams: iGNGSVM*. Neurocomputing, 262:67-76, 2017. DOI: [10.1016/j.neucom.2016.12.093](https://doi.org/10.1016/j.neucom.2016.12.093).
 
 For **MOA 2024.07** and **CapyMOA** (`com.yahoo.labs.samoa.instances.Instance`), use the maintained ports of `moa.classifiers.igngsvm.IGNGSVM` and `moa.clusterers.gng.GNG` in [cetrulin/groch-moa](https://github.com/cetrulin/groch-moa).
 
