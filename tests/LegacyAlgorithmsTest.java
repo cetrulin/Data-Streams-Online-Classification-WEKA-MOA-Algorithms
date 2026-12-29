@@ -97,7 +97,7 @@ public class LegacyAlgorithmsTest {
         try {
             for (int wilsonMode : new int[] {0, 1}) {
                 IGNGSVM igng = new IGNGSVM();
-                igng.tsOption.setValue(150);
+                igng.blocksSizeOption.setValue(150);
                 igng.lambdaOption.setValue(15);
                 igng.wilsonModeOption.setValue(wilsonMode);
                 igng.prepareForUse();
@@ -114,6 +114,24 @@ public class LegacyAlgorithmsTest {
                 assert !igng.SV.isEmpty() : "Expected retained LibSVM Support Vectors in IGNGSVM";
                 assert (100.0 * correct / 150.0) > 70.0 : "Unexpected low IGNGSVM accuracy";
             }
+
+            // 3b. IGNGSVM blocksMode = 1 (-T 1) boundary instance retention
+            IGNGSVM boundaryIgng = new IGNGSVM();
+            boundaryIgng.blocksModeOption.setValue(1);
+            boundaryIgng.lambdaOption.setValue(5);
+            boundaryIgng.stoppingModeOption.setValue(25.0);
+            boundaryIgng.prepareForUse();
+            boundaryIgng.resetLearning();
+            for (int i = 0; i < 16; i++) {
+                Instance seg0 = (Instance) data[i].copy();
+                seg0.setValue(0, 0.0);
+                boundaryIgng.trainOnInstance(seg0);
+            }
+            Instance cross = (Instance) data[16].copy();
+            cross.setValue(0, 1.0);
+            boundaryIgng.trainOnInstance(cross);
+            assert !boundaryIgng.SV.isEmpty() : "Expected boundary-triggered IGNGSVM block training";
+            assert boundaryIgng.getVotesForInstance(data[0]).length == 2;
 
             // 4. OISVM (ILVQ + LibSVM) including sparse zero-feature instance stability
             OISVM oisvm = new OISVM();

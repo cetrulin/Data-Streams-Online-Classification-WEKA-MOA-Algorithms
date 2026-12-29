@@ -60,8 +60,8 @@ public class IGNGSVM extends AbstractClassifier {
 
     private static final long serialVersionUID = 1L;
 
-    public IntOption tsOption = new IntOption("blocksSize", 't', "Block size.", 10100);
-    public IntOption modoTsOption = new IntOption(
+    public IntOption blocksSizeOption = new IntOption("blocksSize", 't', "Block size.", 10100);
+    public IntOption blocksModeOption = new IntOption(
             "blocksMode", 'T', "Block trigger mode (0: fixed block size, non-zero: attribute 0 change).", 0);
 
     public IntOption lambdaOption = new IntOption("lambda", 'l', "Steps between GNG unit insertions.", 100);
@@ -72,11 +72,11 @@ public class IGNGSVM extends AbstractClassifier {
     public FloatOption NepsilonOption = new FloatOption("epsilonN", 'K', "GNG neighbor learning rate.", 0.006);
     public IntOption stoppingCriteriaOption = new IntOption(
             "stoppingCriteria", 'c', "Fixed GNG prototypes created per class when stoppingMode = 0.", 0);
-    public FloatOption perParadaOption = new FloatOption(
+    public FloatOption stoppingModeOption = new FloatOption(
             "stoppingMode", 'Q', "Target GNG prototypes as percentage of class block (0 uses stoppingCriteria).", 20);
-    public IntOption modoHerenciaOption = new IntOption(
+    public IntOption svInheritanceOption = new IntOption(
             "svInheritance", 'e', "SV inheritance mode (0: iGNGSVM1 post-GNG, 1: iGNGSVM2 pre-GNG, >1: none).", 0);
-    public IntOption smoteNNOption = new IntOption(
+    public IntOption smoteNeighborsOption = new IntOption(
             "smoteNeighbors", 'X', "Nearest neighbors in SMOTE (0 disables SMOTE).", 5);
 
     public WEKAClassOption baseLearnerOption = new WEKAClassOption(
@@ -86,9 +86,9 @@ public class IGNGSVM extends AbstractClassifier {
             Classifier.class,
             "weka.classifiers.functions.LibSVM");
 
-    public IntOption m_kNNOption = new IntOption(
+    public IntOption wilsonNeighborsOption = new IntOption(
             "wilsonNeighbors", 'n', "Number of nearest neighbors for Wilson Editing.", 3);
-    public IntOption vecesWilsonOption = new IntOption(
+    public IntOption wilsonIterationsOption = new IntOption(
             "wilsonIterations", 'V', "Number of Wilson Editing passes per block.", 1);
     public IntOption wilsonModeOption = new IntOption(
             "wilsonMode", 'M', "Wilson mode (0: full population, 1: inherited SVs subpopulation only).", 0);
@@ -103,7 +103,7 @@ public class IGNGSVM extends AbstractClassifier {
     protected Instances instancesBuffer;
     protected boolean isClassificationEnabled;
     protected boolean isBufferStoring;
-    protected double valorBufferTS;
+    protected double firstAttrBoundaryValue;
     protected boolean trainTS = false;
 
     protected boolean m_debug = false;
@@ -139,14 +139,10 @@ public class IGNGSVM extends AbstractClassifier {
             return;
         }
 
-        ArrayList<GNG> GNGi = new ArrayList<GNG>();
-        ArrayList<Double> labels = new ArrayList<Double>();
-        ArrayList<Instances> Splus = new ArrayList<Instances>();
-
         try {
             if (this.numberInstances == 0) {
                 this.instancesBuffer = new Instances(inst.dataset(), 0);
-                this.valorBufferTS = inst.numAttributes() > 0 ? inst.value(0) : 0.0;
+                this.firstAttrBoundaryValue = inst.numAttributes() > 0 ? inst.value(0) : 0.0;
 
                 if (this.svm instanceof UpdateableClassifier) {
                     this.svm.buildClassifier(this.instancesBuffer);
@@ -163,27 +159,36 @@ public class IGNGSVM extends AbstractClassifier {
             }
 
             if (this.isBufferStoring) {
-                this.instancesBuffer.add((Instance) inst.copy());
-                if (this.modoTsOption.getValue() != 0
-                        && this.instancesBuffer.get(this.instancesBuffer.numInstances() - 1).value(0)
-                                != this.valorBufferTS) {
-                    this.valorBufferTS =
-                            this.instancesBuffer.get(this.instancesBuffer.numInstances() - 1).value(0);
-                    if (this.instancesBuffer.numInstances() > 1) {
-                        this.trainTS = true;
+                Instance copied = (Instance) inst.copy();
+                if (this.blocksModeOption.getValue() != 0) {
+                    if (copied.value(0) != this.firstAttrBoundaryValue) {
+                        if (this.instancesBuffer.numInstances() >= 1) {
+                            trainBufferedBlock(inst);
+                        }
+                        this.firstAttrBoundaryValue = copied.value(0);
+                    }
+                    this.instancesBuffer.add(copied);
+                } else {
+                    this.instancesBuffer.add(copied);
+                    if (this.numberInstances % this.blocksSizeOption.getValue() == 0
+                            && this.instancesBuffer.numInstances() == this.blocksSizeOption.getValue()) {
+                        trainBufferedBlock(inst);
                     }
                 }
             }
-
-            if (this.modoTsOption.getValue() == 0
-                    && this.numberInstances % this.tsOption.getValue() == 0
-                    && this.instancesBuffer.numInstances() == this.tsOption.getValue()) {
-                this.trainTS = true;
+        } catch (Exception e) {
+            if (this.m_debug) {
+                e.printStackTrace();
+            } else {
+                System.err.println("IGNGSVM training error: " + e.getMessage());
             }
+        }
+    }
 
-            if (!this.trainTS) {
-                return;
-            }
+    private void trainBufferedBlock(Instance inst) throws Exception {
+        ArrayList<GNG> GNGi = new ArrayList<GNG>();
+        ArrayList<Double> labels = new ArrayList<Double>();
+        ArrayList<Instances> Splus = new ArrayList<Instances>();
 
             this.trainTS = false;
             Instances header = new Instances(inst.dataset(), 0);
@@ -199,7 +204,7 @@ public class IGNGSVM extends AbstractClassifier {
 
             // SV inheritance mode 1 (iGNGSVM2): merge previous SVs into class blocks before GNG.
             Instances inheritedSVs = new Instances(header, 0);
-            if (this.modoHerenciaOption.getValue() == 1) {
+            if (this.svInheritanceOption.getValue() == 1) {
                 for (int i = 0; i < this.SV.size(); i++) {
                     GUnit svUnit = this.SV.get(i);
                     inheritedSVs.add(buildInstanceFromWeights(header, svUnit.w, svUnit.getLabel()));
@@ -221,8 +226,8 @@ public class IGNGSVM extends AbstractClassifier {
                 gng.NepsilonOption = this.NepsilonOption;
 
                 int targetCreated;
-                if (this.perParadaOption.getValue() > 0.0) {
-                    int percentStop = (int) ((this.perParadaOption.getValue() * (double) subset.numInstances()) / 100.0);
+                if (this.stoppingModeOption.getValue() > 0.0) {
+                    int percentStop = (int) ((this.stoppingModeOption.getValue() * (double) subset.numInstances()) / 100.0);
                     targetCreated = (percentStop >= 1)
                             ? percentStop
                             : Math.max(1, this.stoppingCriteriaOption.getValue());
@@ -273,7 +278,7 @@ public class IGNGSVM extends AbstractClassifier {
                 Splus.add(clsPrototypes);
             }
 
-            int smoteK = this.smoteNNOption.getValue();
+            int smoteK = this.smoteNeighborsOption.getValue();
             if (smoteK > 0 && Splus.size() > 1) {
                 int greatestCount = 0;
                 for (int i = 0; i < Splus.size(); i++) {
@@ -311,7 +316,7 @@ public class IGNGSVM extends AbstractClassifier {
 
             // SV inheritance mode 0 (iGNGSVM1): merge prototypes with SVs from the previous block.
             inheritedSVs = new Instances(header, 0);
-            if (this.modoHerenciaOption.getValue() == 0) {
+            if (this.svInheritanceOption.getValue() == 0) {
                 for (int i = 0; i < this.SV.size(); i++) {
                     GUnit svUnit = this.SV.get(i);
                     Instance instSV = buildInstanceFromWeights(header, svUnit.w, svUnit.getLabel());
@@ -323,14 +328,14 @@ public class IGNGSVM extends AbstractClassifier {
                 }
             }
 
-            int wilsonPasses = this.vecesWilsonOption.getValue();
+            int wilsonPasses = this.wilsonIterationsOption.getValue();
             int wilsonMode = this.wilsonModeOption.getValue();
             if (wilsonPasses > 0) {
                 if (wilsonMode == 1) {
                     // Subpopulation mode filters inheritedSVs against fixed current prototypes S* and returns S* U retained SVs.
                     WilsonEditing filterW = new WilsonEditing();
                     filterW.setDebug(this.m_debug);
-                    filterW.setNearestNeighbors(this.m_kNNOption.getValue());
+                    filterW.setNearestNeighbors(this.wilsonNeighborsOption.getValue());
                     filterW.setWilsonMode(1);
                     filterW.setWilsonSubPopulation(inheritedSVs);
                     filterW.setInputFormat(Temp);
@@ -339,11 +344,11 @@ public class IGNGSVM extends AbstractClassifier {
                     for (int pass = 0; pass < wilsonPasses; pass++) {
                         WilsonEditing filterW = new WilsonEditing();
                         filterW.setDebug(this.m_debug);
-                        filterW.setNearestNeighbors(this.m_kNNOption.getValue());
+                        filterW.setNearestNeighbors(this.wilsonNeighborsOption.getValue());
                         filterW.setWilsonMode(0);
                         filterW.setInputFormat(Temp);
                         Instances edited = Filter.useFilter(Temp, filterW);
-                        if (edited.numInstances() > 0) {
+                        if (countDistinctClasses(edited) >= Math.min(2, countDistinctClasses(Temp))) {
                             Temp = edited;
                         }
                     }
@@ -369,13 +374,6 @@ public class IGNGSVM extends AbstractClassifier {
                 System.out.println("IGNGSVM block trained (prototypes="
                         + Temp.numInstances() + ", SVs=" + this.SV.size() + ")");
             }
-        } catch (Exception e) {
-            if (this.m_debug) {
-                e.printStackTrace();
-            } else {
-                System.err.println("IGNGSVM training error: " + e.getMessage());
-            }
-        }
     }
 
     private void appendByClass(
@@ -390,6 +388,16 @@ public class IGNGSVM extends AbstractClassifier {
             buckets.add(bucket);
             labels.add(clsVal);
         }
+    }
+
+    private int countDistinctClasses(Instances data) {
+        Set<Integer> seen = new LinkedHashSet<Integer>();
+        for (int i = 0; i < data.numInstances(); i++) {
+            if (!data.get(i).classIsMissing()) {
+                seen.add((int) data.get(i).classValue());
+            }
+        }
+        return seen.size();
     }
 
     private boolean hasAtLeastTwoDistinctVectors(Instances subset) {
@@ -414,7 +422,12 @@ public class IGNGSVM extends AbstractClassifier {
             if (a == classIdx) {
                 continue;
             }
-            vals[a] = (wPos < weights.length) ? weights[wPos++] : 0.0;
+            double rawVal = (wPos < weights.length) ? weights[wPos++] : 0.0;
+            if (header.attribute(a).isNominal()) {
+                int maxIdx = Math.max(0, header.attribute(a).numValues() - 1);
+                rawVal = Math.max(0, Math.min(maxIdx, (int) Math.round(rawVal)));
+            }
+            vals[a] = rawVal;
         }
         if (classIdx >= 0 && classIdx < numAttrs) {
             vals[classIdx] = classValue;

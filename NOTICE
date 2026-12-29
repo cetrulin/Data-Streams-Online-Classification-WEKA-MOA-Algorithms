@@ -1,0 +1,12 @@
+Data-Streams-Online-Classification-WEKA-MOA-Algorithms
+Copyright 2014-2026 Andres L. Suarez-Cetrulo
+
+All Java source files in this repository (IGNGSVM, GNG, WilsonEditing, OISVM,
+and test suites), together with the accompanying ILVQ and EvaluateChunksTwoFiles
+helper archives authored by Andres L. Suarez-Cetrulo, are licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Third-party binary dependency included in the repository root:
+- libsvm.jar: LIBSVM (Chih-Chung Chang and Chih-Jen Lin,
+  https://www.csie.ntu.edu.tw/~cjlin/libsvm/), distributed under the
+  3-Clause BSD License.

@@ -115,7 +115,6 @@ public class WilsonEditing extends Filter
         result.enableAllAttributes();
         result.enable(Capability.MISSING_VALUES);
         result.enable(Capability.NOMINAL_CLASS);
-        result.enable(Capability.MISSING_CLASS_VALUES);
         return result;
     }
 
@@ -295,6 +294,9 @@ public class WilsonEditing extends Filter
                 int kEff = Math.min(getNearestNeighbors(), referencePool.numInstances());
                 for (int idx = 0; idx < this.m_subpopulation.numInstances(); idx++) {
                     Instance candidate = this.m_subpopulation.get(idx);
+                    if (candidate.classIsMissing()) {
+                        continue;
+                    }
                     Instances neighbours = nnSearch.kNearestNeighbours(candidate, kEff);
                     if (compareNeighbours(neighbours, candidate)) {
                         reduced.add(candidate);
@@ -314,6 +316,9 @@ public class WilsonEditing extends Filter
                 int kEff = Math.min(getNearestNeighbors(), inputData.numInstances() - 1);
                 for (int count = 0; count < inputData.numInstances(); count++) {
                     Instance candidate = inputData.get(count);
+                    if (candidate.classIsMissing()) {
+                        continue;
+                    }
                     Instances tempAux = new Instances(inputData);
                     tempAux.delete(count);
                     nnSearch.setInstances(tempAux);
