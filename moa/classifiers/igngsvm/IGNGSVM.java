@@ -1,4 +1,8 @@
 /*
+ *    IGNGSVM.java
+ *
+ *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
  *    You may obtain a copy of the License at
@@ -11,512 +15,613 @@
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
  */
-
 package moa.classifiers.igngsvm;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
-
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import moa.classifiers.AbstractClassifier;
-import moa.classifiers.igngsvm.gng.GUnit;
 import moa.classifiers.igngsvm.gng.GNG;
+import moa.classifiers.igngsvm.gng.GUnit;
+import moa.core.Measurement;
 import moa.options.FloatOption;
 import moa.options.IntOption;
 import moa.options.WEKAClassOption;
-import weka.classifiers.*;
-import weka.classifiers.functions.LibSVM;
+import weka.classifiers.Classifier;
+import weka.classifiers.UpdateableClassifier;
+import weka.core.DenseInstance;
 import weka.core.Instance;
 import weka.core.Instances;
-import weka.core.neighboursearch.LinearNNSearch;
-import weka.core.neighboursearch.NearestNeighbourSearch;
 import weka.filters.Filter;
 import weka.filters.supervised.instance.SMOTE;
 import weka.filters.supervised.instance.WilsonEditing;
 
 /**
- * Incremental Growing Neural Gas Support Vector Machine (iGNGSVM) for MOA.
+ * Incremental Growing Neural Gas Support Vector Machine (iGNGSVM) for legacy
+ * MOA 2012 / Weka streams.
  *
  * <p>Combines per-class Growing Neural Gas ({@link GNG}) prototype reduction,
  * optional SMOTE class balancing, Support Vector inheritance, Wilson's Edited
- * Nearest-Neighbor ({@link WilsonEditing}) noise filtering, and a LibSVM
- * classifier trained incrementally over data blocks.</p>
+ * Nearest-Neighbor ({@link WilsonEditing}) noise filtering, and a Weka SVM
+ * classifier ({@code LibSVM} by default, or {@code SMO}) trained incrementally
+ * over data blocks.</p>
+ *
+ * <p>Reference: Andres L. Suarez-Cetrulo, Alejandro Cervantes. Incremental
+ * online learning in non-stationary environments with Support Vector Machines
+ * and Growing Neural Gas. Neurocomputing, 265:155-168, 2017.
+ * DOI: 10.1016/j.neucom.2016.12.093.</p>
  *
  * @author Andres L. Suarez-Cetrulo
  */
 public class IGNGSVM extends AbstractClassifier {
 
-	private static final long serialVersionUID = 1L;
-
-	// IGNGSVM block parameters
-	public IntOption tsOption = new IntOption("blocksSize", 't', "BlockSize", 10100);
-	public IntOption modoTsOption = new IntOption("blocksMode", 'T', "BlockMode", 0);
-
-	// GNG parameters
-	public IntOption lambdaOption = new IntOption("lambda", 'l', "Lambda", 100);
-	public IntOption maxAgeOption = new IntOption("maxAge", 'm', "MaximumAge", 200);
-	public FloatOption alfaOption = new FloatOption("alfa", 'a', "Alfa", 0.5);
-	public FloatOption constantOption = new FloatOption("d", 'd', "d", 0.995);
-	public FloatOption BepsilonOption = new FloatOption("epsilonB", 'Z', "EpsilonB", 0.2);
-	public FloatOption NepsilonOption = new FloatOption("epsilonN", 'K', "EpsilonN", 0.006);
-	public IntOption stoppingCriteriaOption = new IntOption("stoppingCriteria", 'c', "Stopping criteria", 0);
-	public FloatOption perParadaOption = new FloatOption("stoppingMode", 'Q', "Stopping mode percentage (0 uses fixed stoppingCriteria)", 20);
-	public IntOption modoHerenciaOption = new IntOption("svInheritance", 'e', "SV inheritance mode (0: iGNGSVM1, 1: iGNGSVM2, >1: none)", 0);
-	public IntOption smoteNNOption = new IntOption("smoteNeighbors", 'X', "Number of nearest neighbors in SMOTE (0 disables SMOTE)", 5);
-
-	// LibSVM base learner option
-	public WEKAClassOption baseLearnerOption = new WEKAClassOption("baseLearner", 'b',
-			"Classifier to train.", weka.classifiers.Classifier.class, "weka.classifiers.functions.LibSVM");
-
-	// Wilson Editing filter parameters
-	public IntOption m_kNNOption = new IntOption("wilsonNeighbors", 'n', "Number of neighbors for Wilson Editing", 3);
-	public IntOption vecesWilsonOption = new IntOption("wilsonIterations", 'V', "Number of Wilson Editing passes per block", 1);
-	public IntOption wilsonModeOption = new IntOption("wilsonMode", 'M', "Wilson mode (0: normal, 1: SVs subpopulation only)", 0);
-
-	// SVM model
-	public LibSVM svm;
-
-	// Prototype sets per class
-	private ArrayList<ArrayList<GUnit>> S;
-
-	// Support Vector set
-	public ArrayList<GUnit> SV;
-
-	protected int numberInstances;
-
-	// Training block TS
-	protected Instances TS;
-
-	// Per-class subsets of TS
-	public ArrayList<Instances> TSi;
-
-	protected Instances instancesBuffer;
-
-	protected boolean isClassificationEnabled;
-
-	protected boolean isBufferStoring;
-
-	protected int valorBufferTS;
-
-	protected boolean trainTS = false;
-
-	// Nearest-neighbor search
-	protected NearestNeighbourSearch m_NNSearch = new LinearNNSearch();
-
-	@Override
-	public boolean isRandomizable() {
-		return false;
-	}
-
-	boolean m_debug = false;
-	boolean m_exportS = false;
-	boolean m_export = true;
-
-	@Override
-	public void resetLearningImpl() {
-		SV = new ArrayList<GUnit>();
-		S = new ArrayList<ArrayList<GUnit>>();
-
-		try {
-			String[] options = weka.core.Utils.splitOptions(baseLearnerOption.getValueAsCLIString());
-			createWekaClassifier(options);
-		} catch (Exception e) {
-			System.err.println("Creating a new classifier: " + e.getMessage());
-		}
-
-		numberInstances = 0;
-		isClassificationEnabled = false;
-		this.isBufferStoring = true;
-	}
-
-	@Override
-	public void trainOnInstanceImpl(Instance inst) {
-
-		// Auxiliary variables
-		double[][] SVpnew = null;
-		int[] label, nSV, svClass;
-		int previous;
-
-		Instances Temp;
-
-		// Per-class GNG list
-		ArrayList<GNG> GNGi = new ArrayList<GNG>();
-		ArrayList<Double> labels = new ArrayList<Double>();
-		ArrayList<Instances> Splus = new ArrayList<Instances>();
-
-		try {
-			if (numberInstances == 0) {
-				this.instancesBuffer = new Instances(((Instance) (inst.copy())).dataset());
-				this.instancesBuffer.clear();
-				this.valorBufferTS = inst.index(0);
-
-				if (svm instanceof UpdateableClassifier) {
-					svm.buildClassifier(instancesBuffer);
-					this.isClassificationEnabled = true;
-				} else {
-					this.isBufferStoring = true;
-				}
-			}
-			numberInstances++;
-
-			if (svm instanceof UpdateableClassifier) {
-				if (numberInstances > 0) {
-					((UpdateableClassifier) svm).updateClassifier(inst);
-				}
-			} else {
-
-				if (isBufferStoring == true) {
-					instancesBuffer.add(inst);
-					if (modoTsOption.getValue() != 0 && (instancesBuffer.get(instancesBuffer.numInstances() - 1).value(0) != valorBufferTS)) {
-						valorBufferTS = (int) instancesBuffer.get(instancesBuffer.numInstances() - 1).value(0);
-						if (instancesBuffer.size() > 1) {
-							trainTS = true;
-						}
-					}
-				}
-
-				// Trigger block training based on block size or first-attribute boundary
-				if (modoTsOption.getValue() == 0 && (numberInstances % tsOption.getValue() == 0 && instancesBuffer.size() == tsOption.getValue())) {
-					trainTS = true;
-				}
-				if (trainTS) {
-					trainTS = false;
-					// Build TS from buffered instances
-					TS = new Instances(instancesBuffer);
-					TSi = new ArrayList<Instances>();
-					isBufferStoring = false;
-					S.clear();
-
-					// Partition block TS into per-class subsets TSi
-					for (int i = 0; i < TS.numInstances(); i++) {
-						Instance aux = (Instance) TS.get(i).copy();
-						double auxLabel = aux.classValue();
-
-						if (labels.contains(auxLabel)) {
-							Instances TsiAux = TSi.get(labels.indexOf(auxLabel));
-							TsiAux.add(aux);
-							TSi.set(labels.indexOf(auxLabel), TsiAux);
-						} else {
-							Instances TsiAux = new Instances(((Instance) (inst.copy())).dataset());
-							TsiAux.clear();
-							TsiAux.add(aux);
-							TSi.add(TsiAux);
-							labels.add(auxLabel);
-						}
-					}
-
-					// SV INHERITANCE MODE 2 (merge previous SVs into TSi before GNG)
-					Instances SVs = new Instances(inst.dataset());
-					SVs.clear();
-
-					if (modoHerenciaOption.getValue() == 1) {
-						for (int i = 0; i < SV.size(); i++) {
-							Instance instSV = (Instance) inst.copy();
-							for (int j = 0; j < SV.get(i).w.length; j++) {
-								instSV.setValue(j, SV.get(i).w[j]);
-							}
-							instSV.setClassValue(SV.get(i).getLabel());
-							SVs.add(instSV);
-						}
-
-						// Partition SVs into per-class subsets
-						for (int i = 0; i < SVs.numInstances(); i++) {
-							Instance aux = (Instance) SVs.get(i).copy();
-							double auxLabel = aux.classValue();
-
-							if (labels.contains(auxLabel)) {
-								Instances TsiAux = TSi.get(labels.indexOf(auxLabel));
-								TsiAux.add(aux);
-								TSi.set(labels.indexOf(auxLabel), TsiAux);
-							} else {
-								Instances TsiAux = new Instances(((Instance) (inst.copy())).dataset());
-								TsiAux.clear();
-								TsiAux.add(aux);
-								TSi.add(TsiAux);
-								labels.add(auxLabel);
-							}
-						}
-					}
-
-					// START GNG: train one GNG topology per class subset
-					for (int i = 0; i < TSi.size(); i++) {
-						GNG aux = new GNG();
-						aux.resetLearningImpl();
-
-						aux.lambdaOption = this.lambdaOption;
-						aux.alfaOption = this.alfaOption;
-						aux.maxAgeOption = this.maxAgeOption;
-						aux.constantOption = this.constantOption;
-						aux.BepsilonOption = this.BepsilonOption;
-						aux.NepsilonOption = this.NepsilonOption;
-
-						// Set stopping criterion (percentage of TSi or fixed count)
-						if (perParadaOption.getValue() != 0) {
-							IntOption stopTSi = (IntOption) stoppingCriteriaOption.copy();
-							int percentStop = (int) ((perParadaOption.getValue() * (double) TSi.get(i).size()) / (double) 100);
-							if (percentStop >= 1) {
-								stopTSi.setValue(percentStop);
-								aux.stoppingCriteriaOption = stopTSi;
-								if (m_debug) {
-									System.out.println("GNG stops on this TSi at " + stopTSi.getValue() + " generated prototypes");
-								}
-							} else {
-								aux.stoppingCriteriaOption = this.stoppingCriteriaOption;
-							}
-						} else {
-							aux.stoppingCriteriaOption = this.stoppingCriteriaOption;
-						}
-
-						// Feed instances from class subset i until stopping criterion is met
-						if (TSi.get(i).numInstances() == 1) {
-							aux.trainOnInstanceImpl(TSi.get(i).get(0));
-						} else if (TSi.get(i).numInstances() > 1) {
-							for (int j = 0; aux.getNumberOfPrototypesCreated() < aux.stoppingCriteriaOption.getValue(); j++) {
-								aux.trainOnInstanceImpl(TSi.get(i).get(j));
-								if (j + 1 == TSi.get(i).numInstances()) {
-									j = -1;
-								}
-							}
-						}
-						GNGi.add(aux);
-						S.add(GNGi.get(i).getS());
-					}
-
-					if (m_exportS) {
-						System.out.println();
-						System.out.println("PROTOTYPE LIST S:");
-						System.out.println();
-						for (int i = 0; i < S.size(); i++) {
-							for (int j = 0; j < S.get(i).size(); j++) {
-								System.out.println(S.get(i).get(j) + ", " + labels.get(i));
-							}
-						}
-					}
-
-					Temp = new Instances(inst.dataset());
-					SVpnew = null;
-
-					// Combine all per-class prototype sets Si into Splus
-					int counter = 0;
-					for (int i = 0; i < S.size(); i++) {
-						Temp.clear();
-						for (int k = 0; k < S.get(i).size(); k++, counter++) {
-							Instance instS = (Instance) inst.copy();
-							for (int j = 0; j < S.get(i).get(k).w.length; j++) {
-								instS.setValue(j, S.get(i).get(k).w[j]);
-							}
-							instS.setClassValue(labels.get(i));
-							Temp.add(instS);
-						}
-						Splus.add(new Instances(Temp));
-					}
-					// END GNG
-
-					// START SMOTE
-					if (smoteNNOption.getValue() != 0) {
-						int greatestLabel = 0;
-						for (int i = 0; i < Splus.size(); i++) {
-							if (Splus.get(i).numInstances() > greatestLabel) {
-								greatestLabel = Splus.get(i).numInstances();
-							}
-						}
-						for (int i = 0; i < Splus.size(); i++) {
-							if (Splus.get(i).numInstances() != greatestLabel) {
-								System.out.println("SIZE BEFORE SMOTE: " + Splus.get(i).numInstances());
-								SMOTE filters = new SMOTE();
-								filters.setInputFormat(Splus.get(i));
-								filters.setNearestNeighbors(smoteNNOption.getValue());
-								filters.setPercentage((double) (greatestLabel - Splus.get(i).numInstances()) / (double) Splus.get(i).numInstances() * 100);
-								Splus.set(i, Filter.useFilter(Splus.get(i), filters));
-								System.out.println("SIZE AFTER SMOTE: " + Splus.get(i).numInstances());
-							}
-						}
-					}
-					// END SMOTE
-
-					Temp.clear();
-					// Merge Splus into a single Instances container (Temp)
-					for (int i = 0; i < Splus.size(); i++) {
-						for (int j = 0; j < Splus.get(i).size(); j++) {
-							Temp.add(Splus.get(i).get(j));
-						}
-					}
-
-					// SV INHERITANCE MODE 1: combine S* with SVs from the previous iteration
-					if (modoHerenciaOption.getValue() == 0) {
-						SVs = new Instances(Temp);
-						SVs.clear();
-						for (int i = counter; i < SV.size() + counter; i++) {
-							Instance instSV = (Instance) inst.copy();
-							for (int j = 0; j < SV.get(i - counter).w.length; j++) {
-								instSV.setValue(j, SV.get(i - counter).w[j]);
-							}
-							instSV.setClassValue(SV.get(i - counter).getLabel());
-							if (wilsonModeOption.getValue() == 0) {
-								Temp.add(instSV);
-							} else {
-								SVs.add(instSV);
-							}
-						}
-					}
-
-					// START WILSON EDITING
-					for (int wilsonPass = 0; wilsonPass < vecesWilsonOption.getValue(); wilsonPass++) {
-						System.out.println("SIZE BEFORE WILSON it. " + wilsonPass + ": " + Temp.numInstances());
-						WilsonEditing filterW = new WilsonEditing();
-						filterW.setInputFormat(Temp);
-						filterW.setNearestNeighbors(m_kNNOption.getValue());
-						filterW.setWilsonMode(wilsonModeOption.getValue());
-						if (wilsonModeOption.getValue() == 1) {
-							filterW.setWilsonSubPopulation(SVs);
-						}
-						Temp = Filter.useFilter(Temp, filterW);
-						System.out.println("SIZE AFTER WILSON it. " + wilsonPass + ": " + Temp.numInstances());
-					}
-					// END WILSON EDITING
-
-					for (int i = 0; i < Temp.numInstances(); i++) {
-						System.out.println(Temp.get(i));
-					}
-
-					try {
-						// Train a new SVM with the filtered set Temp
-						buildClassifier(Temp);
-						System.out.println("Successfully built GNGSVM classifier");
-						System.out.println("instancesBuffer length: " + instancesBuffer.numInstances());
-						isClassificationEnabled = true;
-						instancesBuffer = new Instances(((Instance) (inst.copy())).dataset());
-						instancesBuffer.clear();
-						isBufferStoring = true;
-					} catch (Exception e) {
-						e.printStackTrace();
-					}
-
-					// Extract the new Support Vector set SVpnew
-					label = (int[]) getField(svm.m_Model, "label");
-					nSV = (int[]) getField(svm.m_Model, "nSV");
-					Object[][] o = (Object[][]) getField(svm.m_Model, "SV");
-					SVpnew = new double[o.length][];
-					svClass = new int[SVpnew.length];
-
-					for (int i = 0; i < o.length; i++) {
-						SVpnew[i] = new double[o[i].length];
-						for (int j = 0; j < o[i].length; j++) {
-							SVpnew[i][j] = (Double) getField(o[i][j], "value");
-						}
-						previous = 0;
-						for (int j = 0; j < nSV.length;) {
-							if (i < nSV[j] + previous) {
-								svClass[i] = label[j];
-								j = nSV.length;
-							} else {
-								previous += nSV[j];
-								j++;
-							}
-						}
-					}
-
-					// Update retained Support Vector set SV
-					SV.clear();
-					for (int i = 0; i < SVpnew.length; i++) {
-						SV.add(new GUnit(SVpnew[i], svClass[i]));
-					}
-
-					if (m_export) {
-						System.out.println();
-						System.out.println("SUPPORT VECTOR LIST:");
-						System.out.println();
-					}
-					for (int i = 0; i < SV.size(); i++) {
-						System.out.println(SV.get(i) + "," + svClass[i]);
-					}
-
-					if (m_export) {
-						System.out.println();
-						System.out.println("End of block TS");
-						System.out.println();
-						System.out.println("//////////////////////////////////////");
-					}
-				}
-			}
-
-		} catch (Exception e) {
-			System.err.println("Training: " + e.getMessage());
-			e.printStackTrace();
-		}
-	}
-
-	@Override
-	public double[] getVotesForInstance(Instance inst) {
-		double[] votes = new double[inst.numClasses()];
-
-		if (isClassificationEnabled == false) {
-			for (int i = 0; i < inst.numClasses(); i++) {
-				votes[i] = 1.0 / inst.numClasses();
-			}
-		} else {
-			try {
-				votes = svm.distributionForInstance(inst);
-			} catch (Exception e) {
-				System.err.println(e.getMessage());
-			}
-		}
-		return votes;
-	}
-
-	public void buildClassifier(Instances Temp) {
-		try {
-			if ((svm instanceof UpdateableClassifier) == false) {
-				try {
-					svm = new LibSVM();
-					String[] options = weka.core.Utils.splitOptions(baseLearnerOption.getValueAsCLIString());
-					createWekaClassifier(options);
-					svm.buildClassifier(Temp);
-				} catch (Exception e) {
-					System.err.println("Creating a new classifier: " + e.getMessage());
-				}
-				isBufferStoring = false;
-			}
-		} catch (Exception e) {
-			System.err.println("Building WEKA Classifier: " + e.getMessage());
-		}
-	}
-
-	public void createWekaClassifier(String[] options) throws Exception {
-		String classifierName = options[0];
-		String[] newoptions = options.clone();
-		newoptions[0] = "";
-		this.svm = (LibSVM) weka.classifiers.AbstractClassifier.forName(classifierName, newoptions);
-	}
-
-	/**
-	 * Returns the current value of the specified public field via reflection.
-	 *
-	 * @param o    the object the field belongs to
-	 * @param name the name of the field
-	 * @return the field value, or {@code null} on error
-	 */
-	protected Object getField(Object o, String name) {
-		Field f;
-		Object result;
-
-		try {
-			f = o.getClass().getField(name);
-			result = f.get(o);
-		} catch (Exception e) {
-			e.printStackTrace();
-			result = null;
-		}
-
-		return result;
-	}
-
-	@Override
-	public void getModelDescription(StringBuilder out, int indent) {
-		out.append("iGNGSVM v2 by Andres L. Suarez-Cetrulo. " + svm.toString());
-	}
-
-	@Override
-	protected moa.core.Measurement[] getModelMeasurementsImpl() {
-		return null;
-	}
+    private static final long serialVersionUID = 1L;
+
+    public IntOption tsOption = new IntOption("blocksSize", 't', "Block size.", 10100);
+    public IntOption modoTsOption = new IntOption(
+            "blocksMode", 'T', "Block trigger mode (0: fixed block size, non-zero: attribute 0 change).", 0);
+
+    public IntOption lambdaOption = new IntOption("lambda", 'l', "Steps between GNG unit insertions.", 100);
+    public IntOption maxAgeOption = new IntOption("maxAge", 'm', "Maximum GNG edge age.", 200);
+    public FloatOption alfaOption = new FloatOption("alfa", 'a', "GNG error reduction factor on insertion.", 0.5);
+    public FloatOption constantOption = new FloatOption("d", 'd', "GNG global error decay factor.", 0.995);
+    public FloatOption BepsilonOption = new FloatOption("epsilonB", 'Z', "GNG winner learning rate.", 0.2);
+    public FloatOption NepsilonOption = new FloatOption("epsilonN", 'K', "GNG neighbor learning rate.", 0.006);
+    public IntOption stoppingCriteriaOption = new IntOption(
+            "stoppingCriteria", 'c', "Fixed GNG prototypes created per class when stoppingMode = 0.", 0);
+    public FloatOption perParadaOption = new FloatOption(
+            "stoppingMode", 'Q', "Target GNG prototypes as percentage of class block (0 uses stoppingCriteria).", 20);
+    public IntOption modoHerenciaOption = new IntOption(
+            "svInheritance", 'e', "SV inheritance mode (0: iGNGSVM1 post-GNG, 1: iGNGSVM2 pre-GNG, >1: none).", 0);
+    public IntOption smoteNNOption = new IntOption(
+            "smoteNeighbors", 'X', "Nearest neighbors in SMOTE (0 disables SMOTE).", 5);
+
+    public WEKAClassOption baseLearnerOption = new WEKAClassOption(
+            "baseLearner",
+            'b',
+            "Weka classifier to train.",
+            Classifier.class,
+            "weka.classifiers.functions.LibSVM");
+
+    public IntOption m_kNNOption = new IntOption(
+            "wilsonNeighbors", 'n', "Number of nearest neighbors for Wilson Editing.", 3);
+    public IntOption vecesWilsonOption = new IntOption(
+            "wilsonIterations", 'V', "Number of Wilson Editing passes per block.", 1);
+    public IntOption wilsonModeOption = new IntOption(
+            "wilsonMode", 'M', "Wilson mode (0: full population, 1: inherited SVs subpopulation only).", 0);
+
+    public Classifier svm;
+    private ArrayList<ArrayList<GUnit>> S;
+    public ArrayList<GUnit> SV;
+
+    protected int numberInstances;
+    protected Instances TS;
+    public ArrayList<Instances> TSi;
+    protected Instances instancesBuffer;
+    protected boolean isClassificationEnabled;
+    protected boolean isBufferStoring;
+    protected double valorBufferTS;
+    protected boolean trainTS = false;
+
+    protected boolean m_debug = false;
+    protected boolean m_exportS = false;
+    protected boolean m_export = false;
+
+    @Override
+    public boolean isRandomizable() {
+        return false;
+    }
+
+    @Override
+    public void resetLearningImpl() {
+        this.SV = new ArrayList<GUnit>();
+        this.S = new ArrayList<ArrayList<GUnit>>();
+
+        try {
+            String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
+            createWekaClassifier(options);
+        } catch (Exception e) {
+            System.err.println("Failed to initialize Weka classifier: " + e.getMessage());
+        }
+
+        this.numberInstances = 0;
+        this.isClassificationEnabled = false;
+        this.isBufferStoring = true;
+        this.trainTS = false;
+    }
+
+    @Override
+    public void trainOnInstanceImpl(Instance inst) {
+        if (inst == null || inst.classIsMissing()) {
+            return;
+        }
+
+        ArrayList<GNG> GNGi = new ArrayList<GNG>();
+        ArrayList<Double> labels = new ArrayList<Double>();
+        ArrayList<Instances> Splus = new ArrayList<Instances>();
+
+        try {
+            if (this.numberInstances == 0) {
+                this.instancesBuffer = new Instances(inst.dataset(), 0);
+                this.valorBufferTS = inst.numAttributes() > 0 ? inst.value(0) : 0.0;
+
+                if (this.svm instanceof UpdateableClassifier) {
+                    this.svm.buildClassifier(this.instancesBuffer);
+                    this.isClassificationEnabled = true;
+                } else {
+                    this.isBufferStoring = true;
+                }
+            }
+            this.numberInstances++;
+
+            if (this.svm instanceof UpdateableClassifier) {
+                ((UpdateableClassifier) this.svm).updateClassifier(inst);
+                return;
+            }
+
+            if (this.isBufferStoring) {
+                this.instancesBuffer.add((Instance) inst.copy());
+                if (this.modoTsOption.getValue() != 0
+                        && this.instancesBuffer.get(this.instancesBuffer.numInstances() - 1).value(0)
+                                != this.valorBufferTS) {
+                    this.valorBufferTS =
+                            this.instancesBuffer.get(this.instancesBuffer.numInstances() - 1).value(0);
+                    if (this.instancesBuffer.numInstances() > 1) {
+                        this.trainTS = true;
+                    }
+                }
+            }
+
+            if (this.modoTsOption.getValue() == 0
+                    && this.numberInstances % this.tsOption.getValue() == 0
+                    && this.instancesBuffer.numInstances() == this.tsOption.getValue()) {
+                this.trainTS = true;
+            }
+
+            if (!this.trainTS) {
+                return;
+            }
+
+            this.trainTS = false;
+            Instances header = new Instances(inst.dataset(), 0);
+            this.TS = new Instances(this.instancesBuffer);
+            this.TSi = new ArrayList<Instances>();
+            this.isBufferStoring = false;
+            this.S.clear();
+
+            for (int i = 0; i < this.TS.numInstances(); i++) {
+                Instance sample = (Instance) this.TS.get(i).copy();
+                appendByClass(sample, labels, this.TSi, header);
+            }
+
+            // SV inheritance mode 1 (iGNGSVM2): merge previous SVs into class blocks before GNG.
+            Instances inheritedSVs = new Instances(header, 0);
+            if (this.modoHerenciaOption.getValue() == 1) {
+                for (int i = 0; i < this.SV.size(); i++) {
+                    GUnit svUnit = this.SV.get(i);
+                    inheritedSVs.add(buildInstanceFromWeights(header, svUnit.w, svUnit.getLabel()));
+                }
+                for (int i = 0; i < inheritedSVs.numInstances(); i++) {
+                    appendByClass((Instance) inheritedSVs.get(i).copy(), labels, this.TSi, header);
+                }
+            }
+
+            for (int i = 0; i < this.TSi.size(); i++) {
+                Instances subset = this.TSi.get(i);
+                GNG gng = new GNG();
+                gng.resetLearningImpl();
+                gng.lambdaOption = this.lambdaOption;
+                gng.alfaOption = this.alfaOption;
+                gng.maxAgeOption = this.maxAgeOption;
+                gng.constantOption = this.constantOption;
+                gng.BepsilonOption = this.BepsilonOption;
+                gng.NepsilonOption = this.NepsilonOption;
+
+                int targetCreated;
+                if (this.perParadaOption.getValue() > 0.0) {
+                    int percentStop = (int) ((this.perParadaOption.getValue() * (double) subset.numInstances()) / 100.0);
+                    targetCreated = (percentStop >= 1)
+                            ? percentStop
+                            : Math.max(1, this.stoppingCriteriaOption.getValue());
+                } else {
+                    targetCreated = Math.max(1, this.stoppingCriteriaOption.getValue());
+                }
+                IntOption stopTSi = (IntOption) this.stoppingCriteriaOption.copy();
+                stopTSi.setValue(targetCreated);
+                gng.stoppingCriteriaOption = stopTSi;
+
+                if (subset.numInstances() == 1 || !hasAtLeastTwoDistinctVectors(subset)) {
+                    for (int j = 0; j < subset.numInstances(); j++) {
+                        gng.trainOnInstanceImpl(subset.get(j));
+                    }
+                } else {
+                    int maxSteps = Math.max(
+                            subset.numInstances() * 2,
+                            (targetCreated + 2) * Math.max(1, this.lambdaOption.getValue()) * 2);
+                    int steps = 0;
+                    int j = 0;
+                    while (gng.getNumberOfPrototypesCreated() < targetCreated && steps < maxSteps) {
+                        gng.trainOnInstanceImpl(subset.get(j));
+                        steps++;
+                        j++;
+                        if (j >= subset.numInstances()) {
+                            j = 0;
+                        }
+                    }
+                }
+                GNGi.add(gng);
+                this.S.add(gng.getS());
+            }
+
+            if (this.m_exportS) {
+                for (int i = 0; i < this.S.size(); i++) {
+                    for (int j = 0; j < this.S.get(i).size(); j++) {
+                        System.out.println(this.S.get(i).get(j) + ", " + labels.get(i));
+                    }
+                }
+            }
+
+            for (int i = 0; i < this.S.size(); i++) {
+                Instances clsPrototypes = new Instances(header, this.S.get(i).size());
+                double clsValue = labels.get(i).doubleValue();
+                for (int k = 0; k < this.S.get(i).size(); k++) {
+                    clsPrototypes.add(buildInstanceFromWeights(header, this.S.get(i).get(k).w, clsValue));
+                }
+                Splus.add(clsPrototypes);
+            }
+
+            int smoteK = this.smoteNNOption.getValue();
+            if (smoteK > 0 && Splus.size() > 1) {
+                int greatestCount = 0;
+                for (int i = 0; i < Splus.size(); i++) {
+                    if (Splus.get(i).numInstances() > greatestCount) {
+                        greatestCount = Splus.get(i).numInstances();
+                    }
+                }
+                for (int i = 0; i < Splus.size(); i++) {
+                    Instances clsSet = Splus.get(i);
+                    int nCls = clsSet.numInstances();
+                    if (nCls > 0 && nCls < greatestCount) {
+                        if (nCls == 1) {
+                            Instances padded = new Instances(clsSet, greatestCount);
+                            for (int g = 0; g < greatestCount; g++) {
+                                padded.add((Instance) clsSet.get(0).copy());
+                            }
+                            Splus.set(i, padded);
+                        } else {
+                            SMOTE smote = new SMOTE();
+                            smote.setInputFormat(clsSet);
+                            smote.setNearestNeighbors(Math.min(smoteK, nCls - 1));
+                            smote.setPercentage(((double) (greatestCount - nCls) / (double) nCls) * 100.0);
+                            Splus.set(i, Filter.useFilter(clsSet, smote));
+                        }
+                    }
+                }
+            }
+
+            Instances Temp = new Instances(header, 0);
+            for (int i = 0; i < Splus.size(); i++) {
+                for (int j = 0; j < Splus.get(i).numInstances(); j++) {
+                    Temp.add(Splus.get(i).get(j));
+                }
+            }
+
+            // SV inheritance mode 0 (iGNGSVM1): merge prototypes with SVs from the previous block.
+            inheritedSVs = new Instances(header, 0);
+            if (this.modoHerenciaOption.getValue() == 0) {
+                for (int i = 0; i < this.SV.size(); i++) {
+                    GUnit svUnit = this.SV.get(i);
+                    Instance instSV = buildInstanceFromWeights(header, svUnit.w, svUnit.getLabel());
+                    if (this.wilsonModeOption.getValue() == 0) {
+                        Temp.add(instSV);
+                    } else {
+                        inheritedSVs.add(instSV);
+                    }
+                }
+            }
+
+            int wilsonPasses = this.vecesWilsonOption.getValue();
+            int wilsonMode = this.wilsonModeOption.getValue();
+            if (wilsonPasses > 0) {
+                if (wilsonMode == 1) {
+                    // Subpopulation mode filters inheritedSVs against fixed current prototypes S* and returns S* U retained SVs.
+                    WilsonEditing filterW = new WilsonEditing();
+                    filterW.setDebug(this.m_debug);
+                    filterW.setNearestNeighbors(this.m_kNNOption.getValue());
+                    filterW.setWilsonMode(1);
+                    filterW.setWilsonSubPopulation(inheritedSVs);
+                    filterW.setInputFormat(Temp);
+                    Temp = Filter.useFilter(Temp, filterW);
+                } else {
+                    for (int pass = 0; pass < wilsonPasses; pass++) {
+                        WilsonEditing filterW = new WilsonEditing();
+                        filterW.setDebug(this.m_debug);
+                        filterW.setNearestNeighbors(this.m_kNNOption.getValue());
+                        filterW.setWilsonMode(0);
+                        filterW.setInputFormat(Temp);
+                        Instances edited = Filter.useFilter(Temp, filterW);
+                        if (edited.numInstances() > 0) {
+                            Temp = edited;
+                        }
+                    }
+                }
+            } else if (wilsonMode == 1 && inheritedSVs.numInstances() > 0) {
+                for (int i = 0; i < inheritedSVs.numInstances(); i++) {
+                    Temp.add(inheritedSVs.get(i));
+                }
+            }
+
+            if (Temp.numInstances() == 0) {
+                Temp = new Instances(this.TS);
+            }
+
+            buildClassifier(Temp);
+            this.isClassificationEnabled = true;
+            this.instancesBuffer = new Instances(header, 0);
+            this.isBufferStoring = true;
+
+            updateSupportVectors(Temp);
+
+            if (this.m_export) {
+                System.out.println("IGNGSVM block trained (prototypes="
+                        + Temp.numInstances() + ", SVs=" + this.SV.size() + ")");
+            }
+        } catch (Exception e) {
+            if (this.m_debug) {
+                e.printStackTrace();
+            } else {
+                System.err.println("IGNGSVM training error: " + e.getMessage());
+            }
+        }
+    }
+
+    private void appendByClass(
+            Instance sample, ArrayList<Double> labels, ArrayList<Instances> buckets, Instances header) {
+        double clsVal = sample.classValue();
+        int idx = labels.indexOf(clsVal);
+        if (idx >= 0) {
+            buckets.get(idx).add(sample);
+        } else {
+            Instances bucket = new Instances(header, 0);
+            bucket.add(sample);
+            buckets.add(bucket);
+            labels.add(clsVal);
+        }
+    }
+
+    private boolean hasAtLeastTwoDistinctVectors(Instances subset) {
+        if (subset.numInstances() < 2) {
+            return false;
+        }
+        double[] first = GNG.extractFeatures(subset.get(0));
+        for (int i = 1; i < subset.numInstances(); i++) {
+            if (!Arrays.equals(first, GNG.extractFeatures(subset.get(i)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Instance buildInstanceFromWeights(Instances header, double[] weights, double classValue) {
+        int numAttrs = header.numAttributes();
+        int classIdx = header.classIndex();
+        double[] vals = new double[numAttrs];
+        int wPos = 0;
+        for (int a = 0; a < numAttrs; a++) {
+            if (a == classIdx) {
+                continue;
+            }
+            vals[a] = (wPos < weights.length) ? weights[wPos++] : 0.0;
+        }
+        if (classIdx >= 0 && classIdx < numAttrs) {
+            vals[classIdx] = classValue;
+        }
+        DenseInstance out = new DenseInstance(1.0, vals);
+        out.setDataset(header);
+        return out;
+    }
+
+    private void updateSupportVectors(Instances trainingSet) {
+        this.SV.clear();
+        if (this.svm == null || trainingSet == null || trainingSet.numInstances() == 0) {
+            return;
+        }
+        if (extractSupportVectorsFromLibSVM(trainingSet)) {
+            return;
+        }
+        extractSupportVectorsFromSMO(trainingSet);
+    }
+
+    /**
+     * Reconstructs dense Support Vectors from LibSVM's 1-based sparse {@code svm_node[][]} array.
+     */
+    private boolean extractSupportVectorsFromLibSVM(Instances header) {
+        try {
+            Field modelField = findField(this.svm.getClass(), "m_Model");
+            if (modelField == null) {
+                return false;
+            }
+            modelField.setAccessible(true);
+            Object libSvmModel = modelField.get(this.svm);
+            if (libSvmModel == null) {
+                return true;
+            }
+
+            int[] label = (int[]) getField(libSvmModel, "label");
+            int[] nSV = (int[]) getField(libSvmModel, "nSV");
+            Object[][] svNodes = (Object[][]) getField(libSvmModel, "SV");
+            if (label == null || nSV == null || svNodes == null) {
+                return true;
+            }
+
+            int numAttrs = header.numAttributes();
+            int classIdx = header.classIndex();
+            int featLen = classIdx >= 0 ? (numAttrs - 1) : numAttrs;
+
+            for (int i = 0; i < svNodes.length; i++) {
+                double[] dense = new double[featLen];
+                for (int j = 0; j < svNodes[i].length; j++) {
+                    Object node = svNodes[i][j];
+                    int oneBasedAttr = ((Number) getField(node, "index")).intValue();
+                    double val = ((Number) getField(node, "value")).doubleValue();
+                    int attrIdx = oneBasedAttr - 1;
+                    if (attrIdx < 0 || attrIdx >= numAttrs || attrIdx == classIdx) {
+                        continue;
+                    }
+                    int slot = (classIdx >= 0 && attrIdx > classIdx) ? (attrIdx - 1) : attrIdx;
+                    if (slot >= 0 && slot < featLen) {
+                        dense[slot] = val;
+                    }
+                }
+
+                int svClass = 0;
+                int offset = 0;
+                for (int c = 0; c < nSV.length; c++) {
+                    if (i < offset + nSV[c]) {
+                        svClass = label[c];
+                        break;
+                    }
+                    offset += nSV[c];
+                }
+                this.SV.add(new GUnit(dense, svClass));
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean extractSupportVectorsFromSMO(Instances trainingSet) {
+        try {
+            Field classifiersField = findField(this.svm.getClass(), "m_classifiers");
+            if (classifiersField == null) {
+                return false;
+            }
+            classifiersField.setAccessible(true);
+            Object[][] grid = (Object[][]) classifiersField.get(this.svm);
+            if (grid == null) {
+                return false;
+            }
+
+            Set<Integer> indices = new LinkedHashSet<Integer>();
+            int nTrain = trainingSet.numInstances();
+            for (Object[] row : grid) {
+                if (row == null) {
+                    continue;
+                }
+                for (Object binSmo : row) {
+                    if (binSmo == null) {
+                        continue;
+                    }
+                    Field svSetField = findField(binSmo.getClass(), "m_supportVectors");
+                    if (svSetField != null) {
+                        svSetField.setAccessible(true);
+                        Object svSet = svSetField.get(binSmo);
+                        if (svSet != null) {
+                            Method getNext = svSet.getClass().getMethod("getNext", int.class);
+                            int idx = ((Integer) getNext.invoke(svSet, -1)).intValue();
+                            while (idx != -1) {
+                                if (idx >= 0 && idx < nTrain) {
+                                    indices.add(idx);
+                                }
+                                idx = ((Integer) getNext.invoke(svSet, idx)).intValue();
+                            }
+                        }
+                    }
+                }
+            }
+            for (Integer idx : indices) {
+                Instance svInst = trainingSet.get(idx.intValue());
+                this.SV.add(new GUnit(GNG.extractFeatures(svInst), (int) svInst.classValue()));
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private Field findField(Class<?> cls, String name) {
+        Class<?> curr = cls;
+        while (curr != null) {
+            try {
+                return curr.getDeclaredField(name);
+            } catch (NoSuchFieldException e) {
+                curr = curr.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public double[] getVotesForInstance(Instance inst) {
+        double[] votes = new double[inst.numClasses()];
+        if (!this.isClassificationEnabled || this.svm == null) {
+            for (int i = 0; i < votes.length; i++) {
+                votes[i] = 1.0 / votes.length;
+            }
+        } else {
+            try {
+                votes = this.svm.distributionForInstance(inst);
+            } catch (Exception e) {
+                for (int i = 0; i < votes.length; i++) {
+                    votes[i] = 1.0 / votes.length;
+                }
+            }
+        }
+        return votes;
+    }
+
+    public void buildClassifier(Instances trainingData) {
+        try {
+            if (!(this.svm instanceof UpdateableClassifier)) {
+                String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
+                createWekaClassifier(options);
+                this.svm.buildClassifier(trainingData);
+                this.isBufferStoring = false;
+            }
+        } catch (Exception e) {
+            System.err.println("Building Weka classifier failed: " + e.getMessage());
+        }
+    }
+
+    public void createWekaClassifier(String[] options) throws Exception {
+        String classifierName = options[0];
+        String[] newoptions = options.clone();
+        newoptions[0] = "";
+        this.svm = weka.classifiers.AbstractClassifier.forName(classifierName, newoptions);
+    }
+
+    protected Object getField(Object o, String name) {
+        if (o == null) {
+            return null;
+        }
+        try {
+            Field f = findField(o.getClass(), name);
+            if (f == null) {
+                return null;
+            }
+            f.setAccessible(true);
+            return f.get(o);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override
+    public void getModelDescription(StringBuilder out, int indent) {
+        out.append("iGNGSVM by Andres L. Suarez-Cetrulo");
+        if (this.svm != null) {
+            out.append(". ").append(this.svm.toString());
+        }
+    }
+
+    @Override
+    protected Measurement[] getModelMeasurementsImpl() {
+        return new Measurement[] {
+            new Measurement("retained support vectors", this.SV != null ? this.SV.size() : 0)
+        };
+    }
 }

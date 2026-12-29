@@ -1,4 +1,8 @@
 /*
+ *    OISVM.java
+ *
+ *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
  *    You may obtain a copy of the License at
@@ -11,357 +15,348 @@
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
  */
-
 package moa.classifiers.oisvm;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import moa.classifiers.AbstractClassifier;
-import moa.classifiers.ilvq.Conexion;
 import moa.classifiers.ilvq.Ilvq;
 import moa.classifiers.ilvq.Prototipo;
+import moa.core.Measurement;
 import moa.options.FloatOption;
 import moa.options.IntOption;
 import moa.options.WEKAClassOption;
-import weka.classifiers.*;
-import weka.classifiers.functions.LibSVM;
+import weka.classifiers.Classifier;
+import weka.classifiers.UpdateableClassifier;
+import weka.core.DenseInstance;
 import weka.core.Instance;
 import weka.core.Instances;
 
+/**
+ * Online Incremental Support Vector Machine (OI-SVM) for legacy MOA 2012 / Weka streams.
+ *
+ * <p>Reduces incoming blocks via Incremental Learning Vector Quantization
+ * ({@link Ilvq}), merges the resulting prototypes {@code G} with retained
+ * Support Vectors {@code SV} from the previous block, and retrains a Weka SVM
+ * ({@code LibSVM} by default).</p>
+ *
+ * <p>References:</p>
+ * <ul>
+ *   <li>Jun Zheng, Hui Yu, Furao Shen, Jinxi Zhao. An Online Incremental
+ *       Learning Support Vector Machine for Large-Scale Data. ICANN 2010,
+ *       LNCS 6353, pp. 76-81.</li>
+ *   <li>Chih-Chung Chang, Chih-Jen Lin. LIBSVM: A Library for Support Vector
+ *       Machines. ACM TIST, 2(3):27, 2011.</li>
+ * </ul>
+ *
+ * @author Andres L. Suarez-Cetrulo
+ */
 public class OISVM extends AbstractClassifier {
-	  	
-	private static final long serialVersionUID = 1L;
 
-	/*
-	 * Modifications by Andres Leon Suarez Cetrulo:
-	 * - Implementation of Online Incremental SVM in LibSVM classes.
-	 */
-	
-	 /**<!-- technical-bibtex-start -->
-	 * BibTeX:
-	 * <pre>
-	 *&#64;misc{title = {An Online Incremental Learning Support Vector Machine for Large-Scale Data*},
-	 * author = {Jun Zheng, Hui Yu, Furao Shen, and Jinxi Zhao}
-	 * note ={ - National Key Laboratory for Novel Software Technology, Nanjing University, China 
-	  - Jiangyin Information Technology Research Institute, Nanjing University, China 
-	  - junzheng@smail.nju.edu.cn, {frshen,jxzhao}@nju.edu.cn}
-	 *
-	 * &#64;misc{EL-Manzalawy2005,
-	 *    author = {Yasser EL-Manzalawy},
-	 *    note = {You don't need to include the WLSVM package in the CLASSPATH},
-	 *    title = {WLSVM},
-	 *    year = {2005},
-	 *    URL = {http://www.cs.iastate.edu/\~yasser/wlsvm/}
-	 * }
-	 * 
-	 * &#64;misc{Chang2001,
-	 *    author = {Chih-Chung Chang and Chih-Jen Lin},
-	 *    note = {The Weka classifier works with version 2.82 of LIBSVM},
-	 *    title = {LIBSVM - A Library for Support Vector Machines},
-	 *    year = {2001},
-	 *    URL = {http://www.csie.ntu.edu.tw/\~cjlin/libsvm/}
-	 * }
-	 * </pre>
-	 * <p/>
-	 <!-- technical-bibtex-end -->/*
-	 */
+    private static final long serialVersionUID = 1L;
 
+    public FloatOption lambdaOption = new FloatOption("lambda", 'l', "ILVQ insertion interval lambda.", 16);
+    public IntOption maxAgeOption = new IntOption("maxAge", 'a', "ILVQ maximum edge age.", 16);
+    public IntOption tsOption = new IntOption("blocksSize", 't', "Training block size.", 300);
 
-	public FloatOption lambdaOption = new FloatOption("lambda", 'l', "Lambda", 16);
-	public IntOption maxAgeOption = new IntOption("maxAge", 'a',"MaximumAge", 16);
-	public IntOption tsOption = new IntOption("blocksSize", 't',"BlockSize",300);
-	
-    public WEKAClassOption baseLearnerOption = new WEKAClassOption("baseLearner", 'b',
-            "Classifier to train.", weka.classifiers.Classifier.class, "weka.classifiers.functions.LibSVM");
+    public WEKAClassOption baseLearnerOption = new WEKAClassOption(
+            "baseLearner",
+            'b',
+            "Weka SVM classifier to train.",
+            Classifier.class,
+            "weka.classifiers.functions.LibSVM");
 
-	//Objeto SVM
-	public LibSVM svm;
+    public Classifier svm;
+    private ArrayList<Prototipo> G;
+    public ArrayList<Prototipo> SV;
 
-	//Prototype set
-	private ArrayList<Prototipo> G;
-	
-	//Support Vector set
-	public ArrayList<Prototipo> SV;	
-	
-	public double sumaDeMedias, mediaGlobal;
-	
-	public int iteracion = 1;
+    public double sumOfReductionRatios = 0.0;
+    public double meanReductionRatio = 0.0;
+    public int blockIteration = 1;
 
-	//nle
     protected int numberInstances;
-    
-    //Bloque de datos TS
     protected Instances TS;
-            
     protected Instances instancesBuffer;
-
     protected boolean isClassificationEnabled;
-
     protected boolean isBufferStoring;
-    	
-	public boolean isRandomizable() {
-		return false;
-	}	
-	
-	//preparing for learning
-	public void resetLearningImpl() {
-		SV = new ArrayList<Prototipo>();
-		G = new ArrayList<Prototipo>();
-		
+    protected boolean m_debug = false;
+
+    @Override
+    public boolean isRandomizable() {
+        return false;
+    }
+
+    @Override
+    public void resetLearningImpl() {
+        this.SV = new ArrayList<Prototipo>();
+        this.G = new ArrayList<Prototipo>();
+        this.sumOfReductionRatios = 0.0;
+        this.meanReductionRatio = 0.0;
+        this.blockIteration = 1;
+
         try {
-            String[] options = weka.core.Utils.splitOptions(baseLearnerOption.getValueAsCLIString());
+            String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
             createWekaClassifier(options);
         } catch (Exception e) {
-            System.err.println("Creating a new classifier: " + e.getMessage());
+            System.err.println("Failed to initialize Weka classifier: " + e.getMessage());
         }
-        
-        numberInstances = 0;
-        isClassificationEnabled = false;
+
+        this.numberInstances = 0;
+        this.isClassificationEnabled = false;
         this.isBufferStoring = true;
-		
-	}
-	
+    }
+
     @Override
     public void trainOnInstanceImpl(Instance inst) {
-        
-    	//Variables auxiliares para el metodo
-		double [][] SVpnew = null;
-		int []label, nSV, claseSV; 
-		int anterior;
-		
-		//Instancias de otras clases auxiliares
-		Instances Temp;
-		Ilvq obj;
-		    	
-    	try {
-            if (numberInstances == 0) {
-                this.instancesBuffer = new Instances (((Instance)(inst.copy())).dataset());
-                this.instancesBuffer.clear();
-                
-                if (svm instanceof UpdateableClassifier) {
-                    svm.buildClassifier(instancesBuffer);
+        if (inst == null || inst.classIsMissing()) {
+            return;
+        }
+
+        try {
+            if (this.numberInstances == 0) {
+                this.instancesBuffer = new Instances(inst.dataset(), 0);
+                if (this.svm instanceof UpdateableClassifier) {
+                    this.svm.buildClassifier(this.instancesBuffer);
                     this.isClassificationEnabled = true;
                 } else {
                     this.isBufferStoring = true;
                 }
-                
-            }numberInstances++;
+            }
+            this.numberInstances++;
 
-            if (svm instanceof UpdateableClassifier) {
-                if (numberInstances > 0) {
-                    ((UpdateableClassifier) svm).updateClassifier(inst);
+            if (this.svm instanceof UpdateableClassifier) {
+                ((UpdateableClassifier) this.svm).updateClassifier(inst);
+                return;
+            }
+
+            if (this.isBufferStoring) {
+                this.instancesBuffer.add((Instance) inst.copy());
+            }
+
+            if (this.numberInstances % this.tsOption.getValue() == 0
+                    && this.instancesBuffer.numInstances() == this.tsOption.getValue()) {
+                Instances header = new Instances(inst.dataset(), 0);
+                this.TS = new Instances(this.instancesBuffer);
+                this.isBufferStoring = false;
+                this.G.clear();
+
+                Ilvq ilvq = new Ilvq();
+                ilvq.resetLearningImpl();
+                ilvq.lambdaOption = this.lambdaOption;
+                ilvq.maxAgeOption = this.maxAgeOption;
+
+                for (int i = 0; i < this.TS.numInstances(); i++) {
+                    ilvq.trainOnInstanceImpl(this.TS.get(i));
                 }
-            } else {
+                this.G = ilvq.getG();
 
-                 if (isBufferStoring == true) {
-                     instancesBuffer.add(inst);
-                 }
-                 
-                 if(numberInstances % tsOption.getValue() == 0 && instancesBuffer.size() == tsOption.getValue()){              	 
-                	 System.out.println();
-                     System.out.println("El tamanyo de TS es: " + tsOption.getValue());
-                     System.out.println();
-                	 System.out.println("Nœmero de instancias entrenadas: "+numberInstances);
-                	 System.out.println("Nœmero de instancias en este bloque: "+instancesBuffer.size());
-                               	 
-                    /**Construimos TS con las instancias del buffer*/
-                	TS = new Instances(instancesBuffer);
-                    isBufferStoring = false;
-                    isClassificationEnabled = true;               	
-            		G.clear();
-            		
-                	obj = new Ilvq();
-                	obj.resetLearningImpl();
-                	obj.lambdaOption = this.lambdaOption;
-                	obj.maxAgeOption = this.maxAgeOption;
+                double blockRatio = (double) this.G.size() / (double) this.tsOption.getValue();
+                this.sumOfReductionRatios += blockRatio;
+                this.meanReductionRatio = this.sumOfReductionRatios / this.blockIteration;
+                this.blockIteration++;
 
-                    for(int i=0;i<TS.numInstances();i++){                   	
-                    	/**input a new pattern to the system*/
-                    	obj.trainOnInstanceImpl(TS.get(i));
+                Instances combined = new Instances(header, this.G.size() + this.SV.size());
+                for (int i = 0; i < this.G.size(); i++) {
+                    Prototipo proto = this.G.get(i);
+                    combined.add(buildInstanceFromWeights(header, proto.w, proto.getClase()));
+                }
+                for (int i = 0; i < this.SV.size(); i++) {
+                    Prototipo svProto = this.SV.get(i);
+                    combined.add(buildInstanceFromWeights(header, svProto.w, svProto.getClase()));
+                }
 
-                    } G = obj.getG();  
-                    
-                    System.out.println("El tamanyo de G es: " + G.size());
-	        		double media = G.size();
-	        		
-	        		
-	        		media = media/tsOption.getValue();
-	        		
-	        		sumaDeMedias += media;
-	        		
-	        		mediaGlobal = sumaDeMedias/iteracion;
-	        		
-	        		iteracion++;
-                    
-                    /**All the data in the block TS has been processed*/
-                    //System.out.println("Inicio bloque TS");
+                if (combined.numInstances() == 0) {
+                    combined = new Instances(this.TS);
+                }
 
-	        		Temp = new Instances (((Instance)(inst.copy())).dataset());
-	        		Temp.clear();
-	        		SVpnew = null;
-	        				        		
-	        		/**Combine the prototype set G and the support vector set SV in new set Temp*/
-	        		for (int i = 0; i < G.size(); i++) {
-		        		Instance instG = (Instance) inst.copy();
+                buildClassifier(combined);
+                this.isClassificationEnabled = true;
+                this.instancesBuffer = new Instances(header, 0);
+                this.isBufferStoring = true;
 
-	        			for (int j = 0; j < G.get(i).w.length; j++) {
-			        		instG.setValue(j,G.get(i).w[j]);
-						}
+                updateSupportVectors(header);
 
-						instG.setClassValue(G.get(i).getClase());
-						Temp.add(instG);		        			
-	        		
-	        		}////System.out.println();
-	        		for (int i = G.size(); i < SV.size()+G.size(); i++) {
-
-	        			Instance instSV = (Instance) inst.copy();
-	        			
-	        			for (int j = 0; j < SV.get(i-G.size()).w.length; j++) {
-		        			instSV.setValue(j,SV.get(i-G.size()).w[j]);
-
-						}
-
-						instSV.setClassValue(SV.get(i-G.size()).getClase());
-						Temp.add(instSV);
-	        		}//System.out.println();
-	
-	        		try {
-	        			/**Train a new SVM with the set Temp*/
-	        			buildClassifier(Temp);
-	        				        			
-                        isClassificationEnabled = true;
-                        instancesBuffer = new Instances (((Instance)(inst.copy())).dataset());
-                        instancesBuffer.clear();
-                        isBufferStoring = true;
-
-	        		} catch (Exception e) {
-	        			e.printStackTrace();
-	        		} 
-
-	        		/**Get the new support vector set SVpnew*/	        	    				        			
-        			label =  (int[]) getField (svm.m_Model,"label");
-        			nSV =  ((int[]) getField (svm.m_Model,"nSV"));        			
-        			Object [][]o =  (Object[][]) getField (svm.m_Model,"SV");
-        			SVpnew = new double[o.length][];       			
-        			claseSV = new int [SVpnew.length]; 
-        			
-        			for (int i = 0; i < o.length; i++) {
-        				SVpnew [i]= new double [o[i].length]; 
-						for (int j = 0; j < o[i].length; j++) {
-							SVpnew[i][j] =((Double) getField (o[i][j],"value"));
-							
-						}anterior = 0;
-						for(int j = 0;j<nSV.length;){
-							if (i<nSV[j]+anterior){
-								claseSV[i]=label[j];
-								j = nSV.length;
-
-							}else {
-								anterior+=nSV[j];
-								j++;
-							}
-						}
-					}
-        			
-        			/**Update the old support vector set SV*/
-	        		SV.clear();
-	        		for(int i = 0;i<SVpnew.length;i++){
-
-        				SV.add(new Prototipo(SVpnew[i],claseSV[i]));
-        				
-	        		}
-	        		
-	        		System.out.println("La media de reduccion en esta iteracion es: "+(mediaGlobal));
-	                //System.out.println("Fin bloque TS");
-	                //System.out.println("//////////////////////////////////////");
-
-                }	
-            } 
-
+                if (this.m_debug) {
+                    System.out.println("OISVM block trained at instance " + this.numberInstances
+                            + " (|G|=" + this.G.size()
+                            + ", |SV|=" + this.SV.size()
+                            + ", meanReduction=" + this.meanReductionRatio + ")");
+                }
+            }
         } catch (Exception e) {
-            System.err.println("Training: " + e.getMessage());
-            e.printStackTrace();
+            if (this.m_debug) {
+                e.printStackTrace();
+            } else {
+                System.err.println("OISVM training error: " + e.getMessage());
+            }
         }
-        
-    } 
-    
-	//predict class	
+    }
+
+    /**
+     * Builds a dense Weka instance matching {@link Ilvq}'s leading-attribute feature layout.
+     */
+    private Instance buildInstanceFromWeights(Instances header, double[] weights, int classLabel) {
+        int numAttrs = header.numAttributes();
+        int classIdx = header.classIndex();
+        double[] vals = new double[numAttrs];
+        int wPos = 0;
+        for (int a = 0; a < numAttrs; a++) {
+            if (a == classIdx) {
+                continue;
+            }
+            vals[a] = (wPos < weights.length) ? weights[wPos++] : 0.0;
+        }
+        if (classIdx >= 0 && classIdx < numAttrs) {
+            vals[classIdx] = classLabel;
+        }
+        DenseInstance out = new DenseInstance(1.0, vals);
+        out.setDataset(header);
+        return out;
+    }
+
+    /**
+     * Reconstructs dense Support Vectors from LibSVM's 1-based sparse {@code svm_node[][]} array.
+     */
+    private void updateSupportVectors(Instances header) {
+        this.SV.clear();
+        if (this.svm == null) {
+            return;
+        }
+        try {
+            Field modelField = findField(this.svm.getClass(), "m_Model");
+            if (modelField == null) {
+                return;
+            }
+            modelField.setAccessible(true);
+            Object libSvmModel = modelField.get(this.svm);
+            if (libSvmModel == null) {
+                return;
+            }
+
+            int[] label = (int[]) getField(libSvmModel, "label");
+            int[] nSV = (int[]) getField(libSvmModel, "nSV");
+            Object[][] svNodes = (Object[][]) getField(libSvmModel, "SV");
+            if (label == null || nSV == null || svNodes == null) {
+                return;
+            }
+
+            int numAttrs = header.numAttributes();
+            int classIdx = header.classIndex();
+            int featLen = classIdx >= 0 ? (numAttrs - 1) : numAttrs;
+
+            for (int i = 0; i < svNodes.length; i++) {
+                double[] dense = new double[featLen];
+                for (int j = 0; j < svNodes[i].length; j++) {
+                    Object node = svNodes[i][j];
+                    int oneBasedAttr = ((Number) getField(node, "index")).intValue();
+                    double val = ((Number) getField(node, "value")).doubleValue();
+                    int attrIdx = oneBasedAttr - 1;
+                    if (attrIdx < 0 || attrIdx >= numAttrs || attrIdx == classIdx) {
+                        continue;
+                    }
+                    int slot = (classIdx >= 0 && attrIdx > classIdx) ? (attrIdx - 1) : attrIdx;
+                    if (slot >= 0 && slot < featLen) {
+                        dense[slot] = val;
+                    }
+                }
+
+                int svClass = 0;
+                int previous = 0;
+                for (int c = 0; c < nSV.length; c++) {
+                    if (i < previous + nSV[c]) {
+                        svClass = label[c];
+                        break;
+                    }
+                    previous += nSV[c];
+                }
+                this.SV.add(new Prototipo(dense, svClass));
+            }
+        } catch (Exception e) {
+            if (this.m_debug) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+    private Field findField(Class<?> cls, String name) {
+        Class<?> curr = cls;
+        while (curr != null) {
+            try {
+                return curr.getDeclaredField(name);
+            } catch (NoSuchFieldException e) {
+                curr = curr.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    @Override
     public double[] getVotesForInstance(Instance inst) {
         double[] votes = new double[inst.numClasses()];
-        if (isClassificationEnabled == false) {
-            for (int i = 0; i < inst.numClasses(); i++) {
-                votes[i] = 1.0 / inst.numClasses();
+        if (!this.isClassificationEnabled || this.svm == null) {
+            for (int i = 0; i < votes.length; i++) {
+                votes[i] = 1.0 / votes.length;
             }
         } else {
             try {
-                votes = svm.distributionForInstance(inst);
-                
+                votes = this.svm.distributionForInstance(inst);
             } catch (Exception e) {
-                System.err.println(e.getMessage());
+                for (int i = 0; i < votes.length; i++) {
+                    votes[i] = 1.0 / votes.length;
+                }
             }
         }
         return votes;
     }
-    
-    public void buildClassifier(Instances Temp) {
+
+    public void buildClassifier(Instances trainingData) {
         try {
-            if ((svm instanceof UpdateableClassifier) == false) {                       	
-                try {
-                    String[] options = weka.core.Utils.splitOptions(baseLearnerOption.getValueAsCLIString());
-                    createWekaClassifier(options);
-                    svm.buildClassifier(Temp);
-
-                } catch (Exception e) {
-                    System.err.println("Creating a new classifier: " + e.getMessage());
-                }
-
-                isBufferStoring = false;
+            if (!(this.svm instanceof UpdateableClassifier)) {
+                String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
+                createWekaClassifier(options);
+                this.svm.buildClassifier(trainingData);
+                this.isBufferStoring = false;
             }
         } catch (Exception e) {
-            System.err.println("Building WEKA Classifier: " + e.getMessage());
+            System.err.println("Building Weka classifier failed: " + e.getMessage());
         }
     }
-	
+
     public void createWekaClassifier(String[] options) throws Exception {
         String classifierName = options[0];
         String[] newoptions = options.clone();
         newoptions[0] = "";
-        this.svm = (LibSVM) weka.classifiers.AbstractClassifier.forName(classifierName, newoptions);
-    }
-    
-    /**
-     * returns the current value of the specified field.
-     * 
-     * @param o           the object the field is member of
-     * @param name        the name of the field
-     * @return            the value
-     */
-    protected Object getField(Object o, String name) {
-      Field       f;
-      Object      result;
-      
-      try {
-        f      = o.getClass().getField(name);
-        result = f.get(o);
-      }
-      catch (Exception e) {
-        e.printStackTrace();
-        result = null;
-      }
-      
-      return result;
+        this.svm = weka.classifiers.AbstractClassifier.forName(classifierName, newoptions);
     }
 
-    //////////////////////////////////
-	
+    protected Object getField(Object o, String name) {
+        if (o == null) {
+            return null;
+        }
+        try {
+            Field f = findField(o.getClass(), name);
+            if (f == null) {
+                return null;
+            }
+            f.setAccessible(true);
+            return f.get(o);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     @Override
     public void getModelDescription(StringBuilder out, int indent) {
-         out.append(("Online Incremental SVM by Andres Leon Suarez Cetrulo. "+svm.toString()));
+        out.append("Online Incremental SVM by Andres L. Suarez-Cetrulo");
+        if (this.svm != null) {
+            out.append(". ").append(this.svm.toString());
+        }
     }
-    
-	protected moa.core.Measurement[] getModelMeasurementsImpl() {
-		return null;
-	}
 
+    @Override
+    protected Measurement[] getModelMeasurementsImpl() {
+        return new Measurement[] {
+            new Measurement("retained support vectors", this.SV != null ? this.SV.size() : 0)
+        };
+    }
 }
