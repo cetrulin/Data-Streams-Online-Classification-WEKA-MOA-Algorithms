@@ -16,7 +16,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: maven
 
       - name: Fetch MOA 2012.08, Weka SMOTE, and LibSVM dependencies
         run: |
