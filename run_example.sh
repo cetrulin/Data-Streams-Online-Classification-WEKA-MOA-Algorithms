@@ -1,7 +1,6 @@
+#!/bin/bash
 # Author Andres L. Suarez-Cetrulo (@cetrulin)
 # WEKA and MOA used versions are the latest src packages available in March 2012.
-
-#!/bin/bash
 
 EXTRAPATH="./moa/classes:./libsvm.jar:./weka/classes"
 RESULTPATH="/Users/user_example/Workspace/WEKA&MOA/data"

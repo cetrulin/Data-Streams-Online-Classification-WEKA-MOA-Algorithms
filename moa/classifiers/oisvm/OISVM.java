@@ -108,7 +108,7 @@ public class OISVM extends AbstractClassifier {
 
     @Override
     public void trainOnInstanceImpl(Instance inst) {
-        if (inst == null || inst.classIsMissing()) {
+        if (inst == null || inst.classIsMissing() || !hasFiniteFeatures(inst)) {
             return;
         }
 
@@ -192,6 +192,19 @@ public class OISVM extends AbstractClassifier {
                 System.err.println("OISVM training error: " + e.getMessage());
             }
         }
+    }
+
+    private boolean hasFiniteFeatures(Instance inst) {
+        int classIdx = inst.classIndex();
+        for (int i = 0; i < inst.numAttributes(); i++) {
+            if (i == classIdx) {
+                continue;
+            }
+            if (!Double.isFinite(inst.value(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

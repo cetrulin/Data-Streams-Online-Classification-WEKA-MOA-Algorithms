@@ -156,7 +156,25 @@ public class LegacyAlgorithmsTest {
             assert oisvm.SV.get(0).w.length == 3 : "Expected full 3D dense SV vector even with zero features";
             assert (100.0 * correctOisvm / 150.0) > 70.0 : "Unexpected low OISVM accuracy";
 
-            // 5. OISVM nominal-attribute clamping on AgrawalGenerator (prevents negative ILVQ weight OOB)
+            // 5. OISVM nominal-attribute clamping on AgrawalGenerator + NaN/Infinity guard in IGNGSVM & OISVM
+            Instance nanInst = (Instance) data[0].copy();
+            nanInst.setValue(0, Double.NaN);
+            Instance infInst = (Instance) data[0].copy();
+            infInst.setValue(1, Double.POSITIVE_INFINITY);
+            IGNGSVM nonFiniteIgng = new IGNGSVM();
+            nonFiniteIgng.prepareForUse();
+            nonFiniteIgng.resetLearning();
+            nonFiniteIgng.trainOnInstance(nanInst);
+            nonFiniteIgng.trainOnInstance(infInst);
+            assert nonFiniteIgng.trainingWeightSeenByModel() == 0.0 || nonFiniteIgng.SV.isEmpty();
+
+            OISVM nonFiniteOisvm = new OISVM();
+            nonFiniteOisvm.prepareForUse();
+            nonFiniteOisvm.resetLearning();
+            nonFiniteOisvm.trainOnInstance(nanInst);
+            nonFiniteOisvm.trainOnInstance(infInst);
+            assert nonFiniteOisvm.SV.isEmpty() : "Non-finite rows must not trigger OISVM training";
+
             AgrawalGenerator ag = new AgrawalGenerator();
             ag.instanceRandomSeedOption.setValue(42);
             ag.prepareForUse();

@@ -138,7 +138,7 @@ public class IGNGSVM extends AbstractClassifier {
 
     @Override
     public void trainOnInstanceImpl(Instance inst) {
-        if (inst == null || inst.classIsMissing()) {
+        if (inst == null || inst.classIsMissing() || !hasFiniteFeatures(inst)) {
             return;
         }
 
@@ -399,6 +399,19 @@ public class IGNGSVM extends AbstractClassifier {
             }
         }
         return seen.size();
+    }
+
+    private boolean hasFiniteFeatures(Instance inst) {
+        int classIdx = inst.classIndex();
+        for (int i = 0; i < inst.numAttributes(); i++) {
+            if (i == classIdx) {
+                continue;
+            }
+            if (!Double.isFinite(inst.value(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean hasAtLeastTwoDistinctVectors(Instances subset) {
