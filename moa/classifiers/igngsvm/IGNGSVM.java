@@ -79,6 +79,11 @@ public class IGNGSVM extends AbstractClassifier {
     public IntOption smoteNeighborsOption = new IntOption(
             "smoteNeighbors", 'X', "Nearest neighbors in SMOTE (0 disables SMOTE).", 5);
 
+    /**
+     * Weka base classifier trained on each reduced block. Note that {@code LibSVM}
+     * operates on unscaled features unless {@code -Z} is passed, whereas Weka {@code SMO}
+     * normalizes features to {@code [0, 1]} internally by default ({@code -N 0}).
+     */
     public WEKAClassOption baseLearnerOption = new WEKAClassOption(
             "baseLearner",
             'b',
@@ -170,8 +175,7 @@ public class IGNGSVM extends AbstractClassifier {
                     this.instancesBuffer.add(copied);
                 } else {
                     this.instancesBuffer.add(copied);
-                    if (this.numberInstances % this.blocksSizeOption.getValue() == 0
-                            && this.instancesBuffer.numInstances() == this.blocksSizeOption.getValue()) {
+                    if (this.instancesBuffer.numInstances() >= this.blocksSizeOption.getValue()) {
                         trainBufferedBlock(inst);
                     }
                 }
@@ -189,12 +193,12 @@ public class IGNGSVM extends AbstractClassifier {
         ArrayList<GNG> GNGi = new ArrayList<GNG>();
         ArrayList<Double> labels = new ArrayList<Double>();
         ArrayList<Instances> Splus = new ArrayList<Instances>();
-
-            this.trainTS = false;
-            Instances header = new Instances(inst.dataset(), 0);
-            this.TS = new Instances(this.instancesBuffer);
-            this.TSi = new ArrayList<Instances>();
-            this.isBufferStoring = false;
+        Instances header = new Instances(inst.dataset(), 0);
+        this.TS = new Instances(this.instancesBuffer);
+        this.TSi = new ArrayList<Instances>();
+        this.isBufferStoring = false;
+        this.trainTS = false;
+        try {
             this.S.clear();
 
             for (int i = 0; i < this.TS.numInstances(); i++) {
@@ -365,8 +369,6 @@ public class IGNGSVM extends AbstractClassifier {
 
             buildClassifier(Temp);
             this.isClassificationEnabled = true;
-            this.instancesBuffer = new Instances(header, 0);
-            this.isBufferStoring = true;
 
             updateSupportVectors(Temp);
 
@@ -374,6 +376,10 @@ public class IGNGSVM extends AbstractClassifier {
                 System.out.println("IGNGSVM block trained (prototypes="
                         + Temp.numInstances() + ", SVs=" + this.SV.size() + ")");
             }
+        } finally {
+            this.instancesBuffer = new Instances(header, 0);
+            this.isBufferStoring = true;
+        }
     }
 
     private void appendByClass(
@@ -587,16 +593,12 @@ public class IGNGSVM extends AbstractClassifier {
         return votes;
     }
 
-    public void buildClassifier(Instances trainingData) {
-        try {
-            if (!(this.svm instanceof UpdateableClassifier)) {
-                String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
-                createWekaClassifier(options);
-                this.svm.buildClassifier(trainingData);
-                this.isBufferStoring = false;
-            }
-        } catch (Exception e) {
-            System.err.println("Building Weka classifier failed: " + e.getMessage());
+    public void buildClassifier(Instances trainingData) throws Exception {
+        if (!(this.svm instanceof UpdateableClassifier)) {
+            String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
+            createWekaClassifier(options);
+            this.svm.buildClassifier(trainingData);
+            this.isBufferStoring = false;
         }
     }
 

@@ -133,54 +133,56 @@ public class OISVM extends AbstractClassifier {
                 this.instancesBuffer.add((Instance) inst.copy());
             }
 
-            if (this.numberInstances % this.tsOption.getValue() == 0
-                    && this.instancesBuffer.numInstances() == this.tsOption.getValue()) {
+            if (this.instancesBuffer.numInstances() >= this.tsOption.getValue()) {
                 Instances header = new Instances(inst.dataset(), 0);
                 this.TS = new Instances(this.instancesBuffer);
                 this.isBufferStoring = false;
-                this.G.clear();
+                try {
+                    this.G.clear();
 
-                Ilvq ilvq = new Ilvq();
-                ilvq.resetLearningImpl();
-                ilvq.lambdaOption = this.lambdaOption;
-                ilvq.maxAgeOption = this.maxAgeOption;
+                    Ilvq ilvq = new Ilvq();
+                    ilvq.resetLearningImpl();
+                    ilvq.lambdaOption = this.lambdaOption;
+                    ilvq.maxAgeOption = this.maxAgeOption;
 
-                for (int i = 0; i < this.TS.numInstances(); i++) {
-                    ilvq.trainOnInstanceImpl(this.TS.get(i));
-                }
-                this.G = ilvq.getG();
+                    for (int i = 0; i < this.TS.numInstances(); i++) {
+                        ilvq.trainOnInstanceImpl(this.TS.get(i));
+                    }
+                    this.G = ilvq.getG();
 
-                double blockRatio = (double) this.G.size() / (double) this.tsOption.getValue();
-                this.sumOfReductionRatios += blockRatio;
-                this.meanReductionRatio = this.sumOfReductionRatios / this.blockIteration;
-                this.blockIteration++;
+                    double blockRatio = (double) this.G.size() / (double) this.tsOption.getValue();
+                    this.sumOfReductionRatios += blockRatio;
+                    this.meanReductionRatio = this.sumOfReductionRatios / this.blockIteration;
+                    this.blockIteration++;
 
-                Instances combined = new Instances(header, this.G.size() + this.SV.size());
-                for (int i = 0; i < this.G.size(); i++) {
-                    Prototipo proto = this.G.get(i);
-                    combined.add(buildInstanceFromWeights(header, proto.w, proto.getClase()));
-                }
-                for (int i = 0; i < this.SV.size(); i++) {
-                    Prototipo svProto = this.SV.get(i);
-                    combined.add(buildInstanceFromWeights(header, svProto.w, svProto.getClase()));
-                }
+                    Instances combined = new Instances(header, this.G.size() + this.SV.size());
+                    for (int i = 0; i < this.G.size(); i++) {
+                        Prototipo proto = this.G.get(i);
+                        combined.add(buildInstanceFromWeights(header, proto.w, proto.getClase()));
+                    }
+                    for (int i = 0; i < this.SV.size(); i++) {
+                        Prototipo svProto = this.SV.get(i);
+                        combined.add(buildInstanceFromWeights(header, svProto.w, svProto.getClase()));
+                    }
 
-                if (combined.numInstances() == 0) {
-                    combined = new Instances(this.TS);
-                }
+                    if (combined.numInstances() == 0) {
+                        combined = new Instances(this.TS);
+                    }
 
-                buildClassifier(combined);
-                this.isClassificationEnabled = true;
-                this.instancesBuffer = new Instances(header, 0);
-                this.isBufferStoring = true;
+                    buildClassifier(combined);
+                    this.isClassificationEnabled = true;
 
-                updateSupportVectors(header);
+                    updateSupportVectors(header);
 
-                if (this.m_debug) {
-                    System.out.println("OISVM block trained at instance " + this.numberInstances
-                            + " (|G|=" + this.G.size()
-                            + ", |SV|=" + this.SV.size()
-                            + ", meanReduction=" + this.meanReductionRatio + ")");
+                    if (this.m_debug) {
+                        System.out.println("OISVM block trained at instance " + this.numberInstances
+                                + " (|G|=" + this.G.size()
+                                + ", |SV|=" + this.SV.size()
+                                + ", meanReduction=" + this.meanReductionRatio + ")");
+                    }
+                } finally {
+                    this.instancesBuffer = new Instances(header, 0);
+                    this.isBufferStoring = true;
                 }
             }
         } catch (Exception e) {
@@ -204,7 +206,12 @@ public class OISVM extends AbstractClassifier {
             if (a == classIdx) {
                 continue;
             }
-            vals[a] = (wPos < weights.length) ? weights[wPos++] : 0.0;
+            double rawVal = (wPos < weights.length) ? weights[wPos++] : 0.0;
+            if (header.attribute(a).isNominal()) {
+                int maxIdx = Math.max(0, header.attribute(a).numValues() - 1);
+                rawVal = Math.max(0, Math.min(maxIdx, (int) Math.round(rawVal)));
+            }
+            vals[a] = rawVal;
         }
         if (classIdx >= 0 && classIdx < numAttrs) {
             vals[classIdx] = classLabel;
@@ -309,16 +316,12 @@ public class OISVM extends AbstractClassifier {
         return votes;
     }
 
-    public void buildClassifier(Instances trainingData) {
-        try {
-            if (!(this.svm instanceof UpdateableClassifier)) {
-                String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
-                createWekaClassifier(options);
-                this.svm.buildClassifier(trainingData);
-                this.isBufferStoring = false;
-            }
-        } catch (Exception e) {
-            System.err.println("Building Weka classifier failed: " + e.getMessage());
+    public void buildClassifier(Instances trainingData) throws Exception {
+        if (!(this.svm instanceof UpdateableClassifier)) {
+            String[] options = weka.core.Utils.splitOptions(this.baseLearnerOption.getValueAsCLIString());
+            createWekaClassifier(options);
+            this.svm.buildClassifier(trainingData);
+            this.isBufferStoring = false;
         }
     }
 

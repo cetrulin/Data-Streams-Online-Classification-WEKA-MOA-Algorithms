@@ -22,6 +22,7 @@ import java.util.Arrays;
 import moa.classifiers.igngsvm.IGNGSVM;
 import moa.classifiers.igngsvm.gng.GNG;
 import moa.classifiers.oisvm.OISVM;
+import moa.streams.generators.AgrawalGenerator;
 import moa.streams.generators.SEAGenerator;
 import weka.core.Attribute;
 import weka.core.DenseInstance;
@@ -154,6 +155,21 @@ public class LegacyAlgorithmsTest {
             assert !oisvm.SV.isEmpty() : "Expected retained LibSVM Support Vectors in OISVM";
             assert oisvm.SV.get(0).w.length == 3 : "Expected full 3D dense SV vector even with zero features";
             assert (100.0 * correctOisvm / 150.0) > 70.0 : "Unexpected low OISVM accuracy";
+
+            // 5. OISVM nominal-attribute clamping on AgrawalGenerator (prevents negative ILVQ weight OOB)
+            AgrawalGenerator ag = new AgrawalGenerator();
+            ag.instanceRandomSeedOption.setValue(42);
+            ag.prepareForUse();
+            OISVM oisvmNominal = new OISVM();
+            oisvmNominal.tsOption.setValue(100);
+            oisvmNominal.prepareForUse();
+            oisvmNominal.resetLearning();
+            for (int i = 0; i < 200; i++) {
+                Instance agInst = (Instance) ag.nextInstance().copy();
+                oisvmNominal.getVotesForInstance(agInst);
+                oisvmNominal.trainOnInstance(agInst);
+            }
+            assert !oisvmNominal.SV.isEmpty() : "Expected OISVM to build LibSVM cleanly on nominal Agrawal attributes";
         } finally {
             System.setOut(origOut);
         }
