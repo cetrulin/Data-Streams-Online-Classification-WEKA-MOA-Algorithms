@@ -285,6 +285,31 @@ public class LegacyAlgorithmsTest {
                 cfOisvm.trainOnInstance(unaryRow);
             }
             assert !cfOisvm.SV.isEmpty() : "Unary OISVM block must not wipe SVs";
+
+            IGNGSVM linearSmo = new IGNGSVM();
+            linearSmo.blocksSizeOption.setValue(20);
+            linearSmo.lambdaOption.setValue(4);
+            linearSmo.baseLearnerOption.setValueViaCLIString("weka.classifiers.functions.SMO -C 1.0");
+            linearSmo.prepareForUse();
+            linearSmo.resetLearning();
+            PrintStream origErr = System.err;
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            System.setErr(new PrintStream(errBuf));
+            try {
+                for (int i = 0; i < 40; i++) {
+                    int cls = i % 2;
+                    double base = cls == 0 ? -10.0 : 10.0;
+                    DenseInstance di = new DenseInstance(1.0, new double[] {cls, base + 0.1 * i, base - 0.1 * i});
+                    di.setDataset(cfHeader);
+                    linearSmo.trainOnInstance(di);
+                }
+            } finally {
+                System.setErr(origErr);
+            }
+            String errStr = errBuf.toString("UTF-8");
+            assert errStr.contains("linear PolyKernel")
+                    && errStr.indexOf("linear PolyKernel") == errStr.lastIndexOf("linear PolyKernel")
+                    : "Expected single linear PolyKernel warning on System.err, got: " + errStr;
         } finally {
             System.setOut(origOut);
         }

@@ -70,6 +70,11 @@ public class OISVM extends AbstractClassifier {
     public IntOption maxAgeOption = new IntOption("maxAge", 'a', "ILVQ maximum edge age.", 16);
     public IntOption tsOption = new IntOption("blocksSize", 't', "Training block size.", 300);
 
+    /**
+     * Weka base classifier trained on each reduced block. When using Weka {@code SMO}
+     * instead of {@code LibSVM}, configure a non-linear kernel (such as {@code RBFKernel}
+     * or {@code PolyKernel -E 2.0}) so individual Support Vectors are retained across blocks.
+     */
     public WEKAClassOption baseLearnerOption = new WEKAClassOption(
             "baseLearner",
             'b',
@@ -91,6 +96,7 @@ public class OISVM extends AbstractClassifier {
     protected boolean isClassificationEnabled;
     protected boolean isBufferStoring;
     protected boolean m_debug = false;
+    private transient boolean warnedLinearSmo;
 
     @Override
     public boolean isRandomizable() {
@@ -115,6 +121,7 @@ public class OISVM extends AbstractClassifier {
         this.numberInstances = 0;
         this.isClassificationEnabled = false;
         this.isBufferStoring = true;
+        this.warnedLinearSmo = false;
     }
 
     @Override
@@ -504,6 +511,7 @@ public class OISVM extends AbstractClassifier {
 
             Random rand = new Random(smoSeed);
             Set<Integer> indices = new LinkedHashSet<Integer>();
+            boolean linearKernelSeen = Boolean.TRUE.equals(getField(this.svm, "m_KernelIsLinear"));
             for (int i = 0; i < numClasses; i++) {
                 for (int j = i + 1; j < numClasses; j++) {
                     Instances pair =
@@ -557,6 +565,12 @@ public class OISVM extends AbstractClassifier {
                         }
                     }
                 }
+            }
+            if (indices.isEmpty() && linearKernelSeen && !this.warnedLinearSmo) {
+                this.warnedLinearSmo = true;
+                System.err.println(
+                        "OISVM warning: Weka SMO with linear PolyKernel (-E 1.0) discards individual support vectors; "
+                                + "configure a non-linear kernel (e.g. RBFKernel) or LibSVM for SV retention.");
             }
             for (Integer origIdx : indices) {
                 Instance svInst = trainingSet.instance(origIdx.intValue());

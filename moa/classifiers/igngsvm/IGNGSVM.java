@@ -83,6 +83,10 @@ public class IGNGSVM extends AbstractClassifier {
      * Weka base classifier trained on each reduced block. Note that {@code LibSVM}
      * operates on unscaled features unless {@code -Z} is passed, whereas Weka {@code SMO}
      * normalizes features to {@code [0, 1]} internally by default ({@code -N 0}).
+     * Weka {@code SMO} with a linear {@code PolyKernel} ({@code -E 1.0}) collapses
+     * support vectors into primal weights; use a non-linear kernel (such as
+     * {@code RBFKernel} or {@code PolyKernel -E 2.0}) or {@code LibSVM} when Support
+     * Vector inheritance is enabled.
      */
     public WEKAClassOption baseLearnerOption = new WEKAClassOption(
             "baseLearner",
@@ -113,6 +117,7 @@ public class IGNGSVM extends AbstractClassifier {
     protected boolean m_debug = false;
     protected boolean m_exportS = false;
     protected boolean m_export = false;
+    private transient boolean warnedLinearSmo;
 
     @Override
     public boolean isRandomizable() {
@@ -134,6 +139,7 @@ public class IGNGSVM extends AbstractClassifier {
         this.numberInstances = 0;
         this.isClassificationEnabled = false;
         this.isBufferStoring = true;
+        this.warnedLinearSmo = false;
     }
 
     @Override
@@ -675,6 +681,7 @@ public class IGNGSVM extends AbstractClassifier {
 
             Random rand = new Random(smoSeed);
             Set<Integer> indices = new LinkedHashSet<Integer>();
+            boolean linearKernelSeen = Boolean.TRUE.equals(getField(this.svm, "m_KernelIsLinear"));
             for (int i = 0; i < numClasses; i++) {
                 for (int j = i + 1; j < numClasses; j++) {
                     Instances pair =
@@ -728,6 +735,15 @@ public class IGNGSVM extends AbstractClassifier {
                         }
                     }
                 }
+            }
+            if (indices.isEmpty()
+                    && linearKernelSeen
+                    && this.svInheritanceOption.getValue() <= 1
+                    && !this.warnedLinearSmo) {
+                this.warnedLinearSmo = true;
+                System.err.println(
+                        "IGNGSVM warning: Weka SMO with linear PolyKernel (-E 1.0) discards individual support vectors; "
+                                + "configure a non-linear kernel (e.g. RBFKernel) or LibSVM when SV inheritance is enabled.");
             }
             for (Integer origIdx : indices) {
                 Instance svInst = trainingSet.instance(origIdx.intValue());
