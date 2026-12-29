@@ -109,7 +109,6 @@ public class IGNGSVM extends AbstractClassifier {
     protected boolean isClassificationEnabled;
     protected boolean isBufferStoring;
     protected double firstAttrBoundaryValue;
-    protected boolean trainTS = false;
 
     protected boolean m_debug = false;
     protected boolean m_exportS = false;
@@ -135,7 +134,6 @@ public class IGNGSVM extends AbstractClassifier {
         this.numberInstances = 0;
         this.isClassificationEnabled = false;
         this.isBufferStoring = true;
-        this.trainTS = false;
     }
 
     @Override
@@ -190,14 +188,12 @@ public class IGNGSVM extends AbstractClassifier {
     }
 
     private void trainBufferedBlock(Instance inst) throws Exception {
-        ArrayList<GNG> GNGi = new ArrayList<GNG>();
         ArrayList<Double> labels = new ArrayList<Double>();
         ArrayList<Instances> Splus = new ArrayList<Instances>();
         Instances header = new Instances(inst.dataset(), 0);
         this.TS = new Instances(this.instancesBuffer);
         this.TSi = new ArrayList<Instances>();
         this.isBufferStoring = false;
-        this.trainTS = false;
         try {
             this.S.clear();
 
@@ -261,7 +257,6 @@ public class IGNGSVM extends AbstractClassifier {
                         }
                     }
                 }
-                GNGi.add(gng);
                 this.S.add(gng.getS());
             }
 
@@ -536,17 +531,32 @@ public class IGNGSVM extends AbstractClassifier {
                         continue;
                     }
                     Field svSetField = findField(binSmo.getClass(), "m_supportVectors");
+                    Object svSet = null;
                     if (svSetField != null) {
                         svSetField.setAccessible(true);
-                        Object svSet = svSetField.get(binSmo);
-                        if (svSet != null) {
-                            Method getNext = svSet.getClass().getMethod("getNext", int.class);
-                            int idx = ((Integer) getNext.invoke(svSet, -1)).intValue();
-                            while (idx != -1) {
-                                if (idx >= 0 && idx < nTrain) {
-                                    indices.add(idx);
+                        svSet = svSetField.get(binSmo);
+                    }
+                    if (svSet != null) {
+                        Method getNext = svSet.getClass().getMethod("getNext", int.class);
+                        int idx = ((Integer) getNext.invoke(svSet, -1)).intValue();
+                        while (idx != -1) {
+                            if (idx >= 0 && idx < nTrain) {
+                                indices.add(idx);
+                            }
+                            idx = ((Integer) getNext.invoke(svSet, idx)).intValue();
+                        }
+                    } else {
+                        Field alphaField = findField(binSmo.getClass(), "m_alpha");
+                        if (alphaField != null) {
+                            alphaField.setAccessible(true);
+                            double[] alphas = (double[]) alphaField.get(binSmo);
+                            if (alphas != null) {
+                                int limit = Math.min(alphas.length, nTrain);
+                                for (int idx = 0; idx < limit; idx++) {
+                                    if (alphas[idx] > 0.0) {
+                                        indices.add(idx);
+                                    }
                                 }
-                                idx = ((Integer) getNext.invoke(svSet, idx)).intValue();
                             }
                         }
                     }
