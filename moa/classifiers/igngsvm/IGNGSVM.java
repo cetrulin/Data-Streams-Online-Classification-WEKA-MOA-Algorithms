@@ -234,7 +234,7 @@ public class IGNGSVM extends AbstractClassifier {
                 gng.BepsilonOption = this.BepsilonOption;
                 gng.NepsilonOption = this.NepsilonOption;
 
-                // Determine GNG prototype budget as a percentage of |TSi| (-P > 0) or a fixed count (-c).
+                // Determine GNG prototype budget as a percentage of |TSi| (-Q > 0) or a fixed count (-c).
                 int targetCreated;
                 if (this.stoppingModeOption.getValue() > 0.0) {
                     int percentStop = (int) ((this.stoppingModeOption.getValue() * (double) subset.numInstances()) / 100.0);
@@ -289,7 +289,7 @@ public class IGNGSVM extends AbstractClassifier {
                 Splus.add(clsPrototypes);
             }
 
-            // Balance minority prototype subsets up to the largest class size via SMOTE when enabled (-K > 0).
+            // Balance minority prototype subsets up to the largest class size via SMOTE when enabled (-X > 0).
             int smoteK = this.smoteNeighborsOption.getValue();
             if (smoteK > 0 && Splus.size() > 1) {
                 int greatestCount = 0;

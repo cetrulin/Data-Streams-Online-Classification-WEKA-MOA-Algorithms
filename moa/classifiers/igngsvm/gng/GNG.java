@@ -165,7 +165,7 @@ public class GNG extends AbstractClusterer {
             return;
         }
 
-        // 3. Increment the age of all edges emanating from s1 and accumulate its squared distance error.
+        // 3. Age all edges of s1 and add its Euclidean distance to the input to its local error.
         s1.updateAges();
         s1.setError(s1.getError() + this.lastNearestDist);
 
