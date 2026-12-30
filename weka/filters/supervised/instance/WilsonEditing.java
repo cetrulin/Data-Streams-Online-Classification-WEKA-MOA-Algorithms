@@ -286,6 +286,7 @@ public class WilsonEditing extends Filter
         NearestNeighbourSearch nnSearch = new LinearNNSearch();
 
         if (this.m_subPopulationMode) {
+            // Subpopulation mode (-J 1): query k-NN over the reference prototype pool while pruning only m_subpopulation.
             if (this.m_subpopulation != null
                     && this.m_subpopulation.numInstances() > 0
                     && inputData.numInstances() > 0) {
@@ -308,6 +309,7 @@ public class WilsonEditing extends Filter
                 }
             }
         } else {
+            // Full-population mode (-J 0): leave-one-out k-NN majority check across all input instances.
             if (inputData.numInstances() <= 1) {
                 for (int idx = 0; idx < inputData.numInstances(); idx++) {
                     reduced.add(inputData.get(idx));
@@ -319,6 +321,7 @@ public class WilsonEditing extends Filter
                     if (candidate.classIsMissing()) {
                         continue;
                     }
+                    // Exclude the candidate itself before querying its k nearest neighbors.
                     Instances tempAux = new Instances(inputData);
                     tempAux.delete(count);
                     nnSearch.setInstances(tempAux);
@@ -334,6 +337,7 @@ public class WilsonEditing extends Filter
             }
         }
 
+        // Subpopulation mode outputs the unpruned reference input pool followed by the retained subpopulation.
         if (this.m_subPopulationMode) {
             for (int idx = 0; idx < inputData.numInstances(); idx++) {
                 push((Instance) inputData.get(idx).copy());

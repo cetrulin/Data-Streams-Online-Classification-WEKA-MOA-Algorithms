@@ -169,6 +169,7 @@ public class IGNGSVM extends AbstractClassifier {
 
             if (this.isBufferStoring) {
                 Instance copied = (Instance) inst.copy();
+                // Trigger block training either on attribute-0 boundary changes (-T 1) or at fixed block size (-T 0).
                 if (this.blocksModeOption.getValue() != 0) {
                     if (copied.value(0) != this.firstAttrBoundaryValue) {
                         if (this.instancesBuffer.numInstances() >= 1) {
@@ -203,6 +204,7 @@ public class IGNGSVM extends AbstractClassifier {
         try {
             this.S.clear();
 
+            // Partition buffered block TS into per-class subsets TSi.
             for (int i = 0; i < this.TS.numInstances(); i++) {
                 Instance sample = (Instance) this.TS.get(i).copy();
                 appendByClass(sample, labels, this.TSi, header);
@@ -220,6 +222,7 @@ public class IGNGSVM extends AbstractClassifier {
                 }
             }
 
+            // Train one independent GNG topology per class subset TSi.
             for (int i = 0; i < this.TSi.size(); i++) {
                 Instances subset = this.TSi.get(i);
                 GNG gng = new GNG();
@@ -231,6 +234,7 @@ public class IGNGSVM extends AbstractClassifier {
                 gng.BepsilonOption = this.BepsilonOption;
                 gng.NepsilonOption = this.NepsilonOption;
 
+                // Determine GNG prototype budget as a percentage of |TSi| (-P > 0) or a fixed count (-c).
                 int targetCreated;
                 if (this.stoppingModeOption.getValue() > 0.0) {
                     int percentStop = (int) ((this.stoppingModeOption.getValue() * (double) subset.numInstances()) / 100.0);
@@ -244,6 +248,7 @@ public class IGNGSVM extends AbstractClassifier {
                 stopTSi.setValue(targetCreated);
                 gng.stoppingCriteriaOption = stopTSi;
 
+                // Feed class instances cyclically until targetCreated prototypes are inserted (or a single pass if degenerate).
                 if (subset.numInstances() == 1 || !hasAtLeastTwoDistinctVectors(subset)) {
                     for (int j = 0; j < subset.numInstances(); j++) {
                         gng.trainOnInstanceImpl(subset.get(j));
@@ -274,6 +279,7 @@ public class IGNGSVM extends AbstractClassifier {
                 }
             }
 
+            // Convert per-class GNG prototype sets Si into labeled Weka datasets Splus.
             for (int i = 0; i < this.S.size(); i++) {
                 Instances clsPrototypes = new Instances(header, this.S.get(i).size());
                 double clsValue = labels.get(i).doubleValue();
@@ -283,6 +289,7 @@ public class IGNGSVM extends AbstractClassifier {
                 Splus.add(clsPrototypes);
             }
 
+            // Balance minority prototype subsets up to the largest class size via SMOTE when enabled (-K > 0).
             int smoteK = this.smoteNeighborsOption.getValue();
             if (smoteK > 0 && Splus.size() > 1) {
                 int greatestCount = 0;
@@ -312,6 +319,7 @@ public class IGNGSVM extends AbstractClassifier {
                 }
             }
 
+            // Merge all class prototype subsets Splus into a single training set Temp.
             Instances Temp = new Instances(header, 0);
             for (int i = 0; i < Splus.size(); i++) {
                 for (int j = 0; j < Splus.get(i).numInstances(); j++) {
@@ -333,6 +341,7 @@ public class IGNGSVM extends AbstractClassifier {
                 }
             }
 
+            // Apply Wilson's Edited Nearest-Neighbor pruning across full Temp (-M 0) or only on inherited SVs (-M 1).
             int wilsonPasses = this.wilsonIterationsOption.getValue();
             int wilsonMode = this.wilsonModeOption.getValue();
             if (wilsonPasses > 0) {
@@ -376,6 +385,7 @@ public class IGNGSVM extends AbstractClassifier {
                 Temp = new Instances(this.TS);
             }
 
+            // Train the base SVM on the edited prototype set and extract the updated Support Vectors.
             buildClassifier(Temp);
             this.isClassificationEnabled = true;
 

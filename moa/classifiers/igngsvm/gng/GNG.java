@@ -135,6 +135,7 @@ public class GNG extends AbstractClusterer {
         if (inst == null) {
             return;
         }
+        // 1. Extract numeric feature vector (excluding the class attribute).
         double[] pattern = extractFeatures(inst);
         for (int i = 0; i < pattern.length; i++) {
             if (Double.isNaN(pattern[i]) || Double.isInfinite(pattern[i])) {
@@ -144,6 +145,7 @@ public class GNG extends AbstractClusterer {
 
         this.instancesSeen++;
 
+        // Seed the network with the first two distinct input patterns (label 0; GNG is unsupervised per class).
         if (GUnit.getNumberOfGPrototypes(this.S) < 2) {
             if (!hasUnitWithWeights(pattern)) {
                 this.S.add(new GUnit(pattern, 0));
@@ -155,6 +157,7 @@ public class GNG extends AbstractClusterer {
             return;
         }
 
+        // 2. Locate the nearest unit s1 and second-nearest unit s2.
         GUnit[] best = getNearest(pattern);
         GUnit s1 = best[0];
         GUnit s2 = best[1];
@@ -162,9 +165,11 @@ public class GNG extends AbstractClusterer {
             return;
         }
 
+        // 3. Increment the age of all edges emanating from s1 and accumulate its squared distance error.
         s1.updateAges();
         s1.setError(s1.getError() + this.lastNearestDist);
 
+        // 4. Move s1 and its direct topological neighbors toward the input pattern using epsilon_b and epsilon_n.
         s1.updateW(this.BepsilonOption.getValue(), pattern);
         final double nepsilon = this.NepsilonOption.getValue();
         final int nSize = s1.neighbors.size();
@@ -174,6 +179,7 @@ public class GNG extends AbstractClusterer {
             nb.updateW(nepsilon, pattern);
         }
 
+        // 5. Connect s1 and s2, or reset their existing edge age to 0.
         GEdge c = s1.searchEdge(s2);
         if (c == null) {
             s1.addNeighbor(s2);
@@ -181,6 +187,7 @@ public class GNG extends AbstractClusterer {
             c.age = 0;
         }
 
+        // 6. Remove edges reaching maxAge and purge any resulting isolated units.
         if (s1.purgeGEdgesAndCheck(this.maxAgeOption.getValue())) {
             for (int k = 0; k < this.S.size(); k++) {
                 if (this.S.get(k).neighbors.isEmpty()) {
@@ -190,6 +197,7 @@ public class GNG extends AbstractClusterer {
             }
         }
 
+        // 7. Every lambda steps, insert a new unit r halfway between max-error unit q and its worst neighbor f.
         if (this.instancesSeen > 0
                 && this.instancesSeen % this.lambdaOption.getValue() == 0
                 && !this.S.isEmpty()) {
@@ -216,6 +224,7 @@ public class GNG extends AbstractClusterer {
                     }
                 }
 
+                // Interpolate r between q and f, rewire q-r-f in place of q-f, and scale q and f errors by alpha.
                 double[] wr = new double[q.w.length];
                 for (int i = 0; i < wr.length; i++) {
                     wr[i] = 0.5 * (q.w[i] + f.w[i]);
@@ -235,6 +244,7 @@ public class GNG extends AbstractClusterer {
             }
         }
 
+        // 8. Decay all unit error variables by factor d.
         double decay = this.constantOption.getValue();
         for (int i = 0; i < this.S.size(); i++) {
             GUnit current = this.S.get(i);
@@ -243,6 +253,7 @@ public class GNG extends AbstractClusterer {
     }
 
     private void writeObject(ObjectOutputStream out) throws IOException {
+        // Flatten bidirectional GUnit/GEdge adjacency cycles into index triples (i, j, age) to avoid StackOverflowError.
         out.defaultWriteObject();
         if (this.S == null) {
             out.writeInt(0);

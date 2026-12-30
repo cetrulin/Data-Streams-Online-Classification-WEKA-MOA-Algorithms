@@ -151,6 +151,7 @@ public class OISVM extends AbstractClassifier {
                 this.instancesBuffer.add((Instance) inst.copy());
             }
 
+            // Once a full block TS is buffered, compress it with ILVQ, merge with prior SVs, and retrain the SVM.
             if (this.instancesBuffer.numInstances() >= this.tsOption.getValue()) {
                 Instances header = new Instances(inst.dataset(), 0);
                 this.TS = new Instances(this.instancesBuffer);
@@ -158,6 +159,7 @@ public class OISVM extends AbstractClassifier {
                 try {
                     this.G.clear();
 
+                    // Extract labeled prototypes G from the current block TS via Incremental LVQ.
                     Ilvq ilvq = new Ilvq();
                     ilvq.resetLearningImpl();
                     ilvq.lambdaOption = this.lambdaOption;
@@ -174,6 +176,7 @@ public class OISVM extends AbstractClassifier {
                     this.meanReductionRatio = this.sumOfReductionRatios / this.blockIteration;
                     this.blockIteration++;
 
+                    // Combine new ILVQ prototypes G with Support Vectors retained from the previous block.
                     Instances combined = new Instances(header, this.G.size() + this.SV.size());
                     for (int i = 0; i < this.G.size(); i++) {
                         Prototipo proto = this.G.get(i);
@@ -188,6 +191,7 @@ public class OISVM extends AbstractClassifier {
                         combined = new Instances(this.TS);
                     }
 
+                    // Train the base SVM on G U SV and extract the updated Support Vector set.
                     buildClassifier(combined);
                     this.isClassificationEnabled = true;
 
