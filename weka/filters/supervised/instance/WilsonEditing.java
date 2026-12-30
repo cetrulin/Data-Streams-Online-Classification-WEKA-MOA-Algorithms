@@ -69,7 +69,7 @@ import weka.filters.SupervisedFilter;
  *  external subpopulation against the input population (default 0).</pre>
  <!-- options-end -->
  *
- * @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ * @author Andres L. Suarez-Cetrulo (andres dot suarez-cetrulo at ucd dot ie)
  * @version $Revision: 2 $
  */
 public class WilsonEditing extends Filter

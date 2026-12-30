@@ -1,7 +1,7 @@
 /*
  *    GNG.java
  *
- *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ *    @author Andres L. Suarez-Cetrulo (andres dot suarez-cetrulo at ucd dot ie)
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -38,7 +38,7 @@ import weka.core.Instance;
  * <p>Reference: Bernd Fritzke. A Growing Neural Gas Network Learns Topologies.
  * Advances in Neural Information Processing Systems 7 (NIPS 1994), MIT Press, 1995.</p>
  *
- * @author Andres L. Suarez-Cetrulo
+ * @author Andres L. Suarez-Cetrulo (andres dot suarez-cetrulo at ucd dot ie)
  */
 public class GNG extends AbstractClusterer {
 

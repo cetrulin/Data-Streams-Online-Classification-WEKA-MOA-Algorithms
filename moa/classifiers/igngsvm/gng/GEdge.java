@@ -1,7 +1,7 @@
 /*
  *    GEdge.java
  *
- *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ *    @author Andres L. Suarez-Cetrulo (andres dot suarez-cetrulo at ucd dot ie)
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@ import java.io.Serializable;
  * Undirected aged edge connecting two {@link GUnit} prototypes in a
  * Growing Neural Gas ({@link GNG}) topology.
  *
- * @author Andres L. Suarez-Cetrulo
+ * @author Andres L. Suarez-Cetrulo (andres dot suarez-cetrulo at ucd dot ie)
  */
 public class GEdge implements Serializable {
 

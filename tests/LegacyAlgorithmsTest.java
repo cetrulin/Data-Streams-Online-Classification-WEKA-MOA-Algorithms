@@ -1,7 +1,7 @@
 /*
  *    LegacyAlgorithmsTest.java
  *
- *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ *    @author Andres L. Suarez-Cetrulo (andres dot suarez-cetrulo at ucd dot ie)
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
