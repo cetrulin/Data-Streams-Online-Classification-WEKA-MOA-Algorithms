@@ -1,4 +1,8 @@
 /*
+ *    WilsonEditing.java
+ *    Copyright (C) 2014 Andres L. Suarez-Cetrulo
+ *    Copyright (C) 2014 Universidad Carlos III de Madrid, Spain
+ *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
  *    You may obtain a copy of the License at
@@ -11,559 +15,340 @@
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
  */
-
-/*
- * WilsonEditing.java
- * 
- * Copyright (C) 2014 Andres L. Suarez Cetrulo
- * Copyright (C) 2014 Universidad Carlos III, Madrid, Spain
- */
-
 package weka.filters.supervised.instance;
 
-import weka.core.Attribute;
+import java.util.Enumeration;
+import java.util.Vector;
 import weka.core.Capabilities;
+import weka.core.Capabilities.Capability;
 import weka.core.Instance;
-import weka.core.DenseInstance;
 import weka.core.Instances;
 import weka.core.Option;
 import weka.core.OptionHandler;
 import weka.core.RevisionUtils;
 import weka.core.TechnicalInformation;
-import weka.core.TechnicalInformationHandler;
-import weka.core.Utils;
-import weka.core.Capabilities.Capability;
 import weka.core.TechnicalInformation.Field;
 import weka.core.TechnicalInformation.Type;
+import weka.core.TechnicalInformationHandler;
+import weka.core.Utils;
 import weka.core.neighboursearch.LinearNNSearch;
 import weka.core.neighboursearch.NearestNeighbourSearch;
 import weka.filters.Filter;
 import weka.filters.SupervisedFilter;
 
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.Enumeration;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Iterator;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Map;
-import java.util.Random;
-import java.util.Set;
-import java.util.Vector;
-
-import moa.options.IntOption;
-
 /**
  <!-- globalinfo-start -->
- * Undersamples a dataset by applying pruning with the Asymptotic Properties of Nearest Neighbor Rules Using Edited Data. For more information, see <br/>
- * <br/>
- * Dennis L. Wilson (1972). Synthetic Minority Over-sampling Technique. IEEE Transactions on Systems, Man, and Cybernetics. 16:321-357.
- * <p/>
+ * <p>Prunes noisy instances using Wilson's Edited Nearest-Neighbor (ENN) rule. For more information, see:</p>
+ * <p>Dennis L. Wilson (1972). Asymptotic Properties of Nearest Neighbor Rules Using Edited Data.
+ * IEEE Transactions on Systems, Man, and Cybernetics, SMC-2(3):408-421.</p>
  <!-- globalinfo-end -->
  *
  <!-- technical-bibtex-start -->
- * BibTeX:
+ * <p>BibTeX:</p>
  * <pre>
  * &#64;article{Wilson.1972,
- *    author = {Dennis L. Wilson},
+ *    author  = {Dennis L. Wilson},
+ *    title   = {Asymptotic Properties of Nearest Neighbor Rules Using Edited Data},
  *    journal = {IEEE Transactions on Systems, Man, and Cybernetics},
- *    pages = {408-421},
- *    title = {Synthetic Minority Over-sampling Technique},
- *    volume = {SMC-2},
- *    number = {3},
- *    year = {1972}
+ *    volume  = {SMC-2},
+ *    number  = {3},
+ *    pages   = {408-421},
+ *    year    = {1972}
  * }
  * </pre>
- * <p/>
  <!-- technical-bibtex-end -->
- * 
+ *
  <!-- options-start -->
- * Valid options are: <p/>
- * 
- * <pre> -M &lt;m_kNN&gt;
- *  Specifies the number of nearest neighbors to use.
- *  (default 3)</pre>
- * 
+ * <p>Valid options are:</p>
+ *
+ * <pre> -M &lt;kNN&gt;
+ *  Number of nearest neighbors to query (default 3).</pre>
+ *
  * <pre> -J &lt;wilsonMode&gt;
- *  Specifies the WilsonEditing mode to use ('entire population'=>0 or 'sub-population'=>1).
- *  (default 0)
- * </pre>
- * 
- * 
+ *  Editing scope: 0 edits the entire input population; 1 edits only the
+ *  external subpopulation against the input population (default 0).</pre>
  <!-- options-end -->
- *  
- * @author Andres L. Suarez-Cetrulo (suarezcetrulo@gmail.com)
- * @version $Revision: 0001 $
+ *
+ * @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
+ * @version $Revision: 2 $
  */
-public class WilsonEditing
-  extends Filter 
-  implements SupervisedFilter, OptionHandler, TechnicalInformationHandler {
+public class WilsonEditing extends Filter
+        implements SupervisedFilter, OptionHandler, TechnicalInformationHandler {
 
-  /** for serialization. */
-  static final long serialVersionUID = 0001;
+    private static final long serialVersionUID = 1L;
 
-  /** debug mode **/
-  protected boolean m_debug = false;
-  
-  /** the number of neighbors to use. */
-  protected int m_NearestNeighbors = 3;
-    
-  /** the Wilson Editing Mode. 1=>m_subPopulationMode=true */
-  protected boolean m_subPopulationMode = false;
-  protected Instances m_subpopulation = null;
-  
-  /**
-   * Returns a string describing this classifier.
-   * 
-   * @return 		a description of the classifier suitable for
-   * 			displaying in the explorer/experimenter gui
-   */
-  public String globalInfo() {
-    return "" + getTechnicalInformation().toString();
-  }
+    protected boolean m_debug = false;
 
-  /**
-   * Returns an instance of a TechnicalInformation object, containing 
-   * detailed information about the technical background of this class,
-   * e.g., paper reference or book this class is based on.
-   * 
-   * @return 		the technical information about this class
-   */
-  public TechnicalInformation getTechnicalInformation() {
-    TechnicalInformation result = new TechnicalInformation(Type.ARTICLE);
+    protected int m_NearestNeighbors = 3;
 
-    result.setValue(Field.AUTHOR, "Dennis L. Wilson");
-    result.setValue(Field.TITLE, "Asymptotic Properties of Nearest Neighbor Rules Using Edited Data");
-    result.setValue(Field.JOURNAL, "IEEE Transactions on Systems, Man, and Cybernetics");
-    result.setValue(Field.YEAR, "1972");
-    result.setValue(Field.VOLUME, "SMC-2");
-    result.setValue(Field.NUMBER, "3");
-    result.setValue(Field.PAGES, "408-421");
+    protected boolean m_subPopulationMode = false;
 
-    return result;
-  }
+    protected Instances m_subpopulation = null;
 
-  /**
-   * Returns the revision string.
-   * 
-   * @return 		the revision
-   */
-  public String getRevision() {
-    return RevisionUtils.extract("$Revision: 0001 $");
-  }
-
-  /** 
-   * Returns the Capabilities of this filter.
-   *
-   * @return            the capabilities of this object
-   * @see               Capabilities
-   */
-  public Capabilities getCapabilities() {
-    Capabilities result = super.getCapabilities();
-    result.disableAll();
-
-    // attributes
-    result.enableAllAttributes();
-    result.enable(Capability.MISSING_VALUES);
-
-    // class
-    result.enable(Capability.NOMINAL_CLASS);
-    result.enable(Capability.MISSING_CLASS_VALUES);
-
-    return result;
-  }
-
-  /**
-   * Returns an enumeration describing the available options.
-   *
-   * @return an enumeration of all the available options.
-   */
-  public Enumeration listOptions() {
-    Vector newVector = new Vector();
-    
-    newVector.addElement(new Option(
-	"\tSpecifies the number of nearest neighbors to use\n"
-	+ "\t(default 3)",
-	"M", 1, "-M <m_kNN>"));
-    
-    newVector.addElement(new Option(
-	"\tSpecifies the number of consecutives WilsonEditing iterations to apply over the incoming dataset.\n"
-	+ "\t(default 1)\n",
-	"V", 1, "-V <percentage>"));
-   
-    return newVector.elements();
-  }
-
-  /**
-   * Parses a given list of options.
-   * 
-   <!-- options-start -->
-   * Valid options are: <p/>
-   * 
-   * <pre> -M &lt;m_kNN&gt;
-   *  Specifies the number of nearest neighbors to use.
-   *  (default 3)</pre>
-   * 
-   * <pre> -J &lt;wilsonMode&gt;
-   *  Specifies the WilsonEditing mode to use ('entire population'=>0 or 'sub-population'=>1).
-   *  (default 0)
-   * </pre>
-   * 
-   <!-- options-end -->
-   *
-   * @param options the list of options as an array of strings
-   * @throws Exception if an option is not supported
-   */
-  public void setOptions(String[] options) throws Exception {
-	  	  
-    String m_kNN = Utils.getOption('M', options);
-    if (m_kNN.length() != 0) {
-    	setNearestNeighbors(Integer.parseInt(m_kNN));
-    } else {
-    	setNearestNeighbors(3);
+    public String globalInfo() {
+        return "Prunes noisy instances using Wilson's Edited Nearest-Neighbor rule.\n\n"
+                + getTechnicalInformation().toString();
     }
 
-    String wilsonMode = Utils.getOption('J', options);
-    if (wilsonMode.length() != 0) {
-      setWilsonMode(Integer.parseInt(wilsonMode));
-    } else {
-      setWilsonMode(0);
-    } 
-
-  }  
-
-
-  /**
-   * Gets the current settings of the filter.
-   *
-   * @return an array 	of strings suitable for passing to setOptions
-   */
-  public String[] getOptions() {
-    Vector<String>	result;
-    
-    result = new Vector<String>();
-        
-    result.add("-M");
-    result.add("" + getNearestNeighbors());
-    
-    result.add("-J");
-    result.add("" + getWilsonMode());
-    
-    return result.toArray(new String[result.size()]);
-  }
-
-  /**
-   * Sets the Wilson Editing subpopulation (when Wilson Mode = 1)
-   *  
-   * @param value	the mode to use
-   */
-  public void setWilsonSubPopulation(Instances inst) {
-    if (m_subPopulationMode){
-      m_subPopulationMode = false;
-      m_subpopulation = inst;
-      
-     } else
-    	 System.out.println("The Wilson mode have to be equal to 1");  
-  }
-
-  /**
-   * Gets the Wilson Editing subpopulation (when Wilson Mode = 1)
-   *  
-   * @param value	the mode to use
-   */
-  public Instances getWilsonSubPopulation(Instances inst) {
-    if (m_subPopulationMode){
-    	 return m_subpopulation;
-    	 
-     } else{
-    	 System.out.println("The Wilson mode have to be equal to 1");  
-    	 return null;
-     }
-  }
- 
-  
-  /**
-   * Sets the Wilson Editing Mode ('entire population'=>0 or 'sub-population'=>1).
-   *  
-   * @param value	the mode to use
-   */
-  public void setWilsonMode(int value) {
-    if (value == 0)
-      m_subPopulationMode = false;
-    else if(value == 1)
-      m_subPopulationMode = true;
-    else
-      System.err.println("Wilson Editing mode must be equal to 0 or 1 ");
-  }
- 
-  
-  
-  /**
-   * Gets the Wilson Editing Mode ('entire population'=>0 or 'sub-population'=>1).
-   *  
-   * @return 		the mode to use
-   */
-  public int getWilsonMode() {
-	  if(m_subPopulationMode) 
-		  return 1;
-	  else 
-		  return 0;
-  }
-
-  
-  /**
-   * Gets the Wilson Editing subpopulation if the mode is equal to 1
-   *  
-   * @return 		subpopulation
-   */
-  public Instances getSubPopulation() {
-	  if(m_subPopulationMode) 
-		  return m_subpopulation;
-	  else 
-		  return null;
-  }
-
-  /**
-   * Returns the tip text for this property.
-   * 
-   * @return 		tip text for this property suitable for
-   * 			displaying in the explorer/experimenter gui
-   */
-  public String nearestNeighborsTipText() {
-    return "The number of nearest neighbors to use.";
-  }
-
-  /**
-   * Sets the number of nearest neighbors to use.
-   * 
-   * @param value	the number of nearest neighbors to use
-   */
-  public void setNearestNeighbors(int value) {
-    if (value >= 3)
-      m_NearestNeighbors = value;
-    else
-      System.err.println("At least 3 neighbors necessary!");
-  }
-
-  /**
-   * Gets the number of nearest neighbors to use.
-   * 
-   * @return 		the number of nearest neighbors to use
-   */
-  public int getNearestNeighbors() {
-    return m_NearestNeighbors;
-  }
-
-  /**
-   * Returns the tip text for this property.
-   * 
-   * @return 		tip text for this property suitable for
-   * 			displaying in the explorer/experimenter gui
-   */
-  /*public String classValueTipText() {
-    return "The index of the class value to which SMOTE should be applied. " +
-    "Use a value of 0 to auto-detect the non-empty minority class.";
-  }*/
-
-
-  /**
-   * Sets the format of the input instances.
-   *
-   * @param instanceInfo 	an Instances object containing the input 
-   * 				instance structure (any instances contained in 
-   * 				the object are ignored - only the structure is required).
-   * @return 			true if the outputFormat may be collected immediately
-   * @throws Exception 		if the input format can't be set successfully
-   */
-  public boolean setInputFormat(Instances instanceInfo) throws Exception {
-    super.setInputFormat(instanceInfo);
-    super.setOutputFormat(instanceInfo);
-    return true;
-  }
-
-  /**
-   * Input an instance for filtering. Filter requires all
-   * training instances be read before producing output.
-   *
-   * @param instance 		the input instance
-   * @return 			true if the filtered instance may now be
-   * 				collected with output().
-   * @throws IllegalStateException if no input structure has been defined
-   */
-  public boolean input(Instance instance) {
-    if (getInputFormat() == null) {
-      throw new IllegalStateException("No input instance format defined");
-    }
-    if (m_NewBatch) {
-      resetQueue();
-      m_NewBatch = false;
-    }
-    if (m_FirstBatchDone) {
-      push(instance);
-      return true;
-    } else {
-      bufferInput(instance);
-      return false;
-    }
-  }
-
-  /**
-   * Signify that this batch of input to the filter is finished. 
-   * If the filter requires all instances prior to filtering,
-   * output() may now be called to retrieve the filtered instances.
-   *
-   * @return 		true if there are instances pending output
-   * @throws IllegalStateException if no input structure has been defined
-   * @throws Exception 	if provided options cannot be executed 
-   * 			on input instances
-   */
-  public boolean batchFinished() throws Exception {
-    if (getInputFormat() == null) {
-      throw new IllegalStateException("No input instance format defined");
+    @Override
+    public TechnicalInformation getTechnicalInformation() {
+        TechnicalInformation result = new TechnicalInformation(Type.ARTICLE);
+        result.setValue(Field.AUTHOR, "Dennis L. Wilson");
+        result.setValue(Field.TITLE, "Asymptotic Properties of Nearest Neighbor Rules Using Edited Data");
+        result.setValue(Field.JOURNAL, "IEEE Transactions on Systems, Man, and Cybernetics");
+        result.setValue(Field.YEAR, "1972");
+        result.setValue(Field.VOLUME, "SMC-2");
+        result.setValue(Field.NUMBER, "3");
+        result.setValue(Field.PAGES, "408-421");
+        return result;
     }
 
-    if (!m_FirstBatchDone) {
-      // Do Wilson, and clear the input instances.
-      doWilson();
+    @Override
+    public String getRevision() {
+        return RevisionUtils.extract("$Revision: 2 $");
     }
-    flushInput();
 
-    m_NewBatch = true;
-    m_FirstBatchDone = true;
-    return (numPendingOutput() != 0);
-  }
-  
-  /**
-   * Select if one instance should be added into the reduced population
-   * 
-   * @param neighbours the neighbours of the targeted instance 
-   * @param i 	targeted instance
-   *
-   * @return 		true if that instance is selected
-   * */ 
-  public boolean compareNeighbours(Instances neighbours, Instance i){	
-	double halfOfKnn = (double) getNearestNeighbors()/2.0;  
-	int numMatches = 0;
-	
-	for (int j = 0; j < neighbours.numInstances(); j++) {
-		if(neighbours.get(j).classValue()==i.classValue()){
-		    if(m_debug)
-		    	System.out.println("NEIGHBOUR " + neighbours.get(j) + " MATCHES");
-		    numMatches++;
-		} if(numMatches > halfOfKnn){
-		    if(m_debug)
-		    	System.out.println("ADDED ON REDUCED DATASET => "+neighbours.get(j));
-		    return true;
-	    }				
-	} return false;
+    @Override
+    public Capabilities getCapabilities() {
+        Capabilities result = super.getCapabilities();
+        result.disableAll();
+        result.enableAllAttributes();
+        result.enable(Capability.MISSING_VALUES);
+        result.enable(Capability.NOMINAL_CLASS);
+        return result;
+    }
 
-  }
-  
-  /**
-   * Prints information about selected options
-   * */
-  protected void printInfo(){
-	  
-	    System.out.println("Using " + getNearestNeighbors() + " neighbours");
-	    
-	    if(getWilsonMode()==0)
-	    	System.out.println("Using Wilson Editing");
-	    else
-	    	System.out.println("Using Wilson Editing only under sub-population");	  
-  }
-  
-  /**
-   * The procedure implementing the Wilson Editing algorithm. The output
-   * instances are pushed onto the output queue for collection.
-   * 
-   * @throws Exception 	if provided options cannot be executed 
-   * 			on input instances
-   */
-  protected void doWilson() throws Exception {
+    @Override
+    public Enumeration<Option> listOptions() {
+        Vector<Option> options = new Vector<Option>();
+        options.addElement(new Option(
+                "\tSpecifies the number of nearest neighbors to use\n\t(default 3).",
+                "M",
+                1,
+                "-M <kNN>"));
+        options.addElement(new Option(
+                "\tSpecifies the Wilson Editing mode (0 = entire population, 1 = subpopulation)\n\t(default 0).",
+                "J",
+                1,
+                "-J <wilsonMode>"));
+        return options.elements();
+    }
 
-	Instances tempAux, neighbours = null;
-	Instances reduced = new Instances (getInputFormat()); //but it needs to be empty => reduced.clear() below
-	Instance i = null; 
-	Enumeration EnumData = null;
-	printInfo(); //Prints information about selected options
-	NearestNeighbourSearch m_NNSearch = new LinearNNSearch();
-	
-	if(m_debug) {
-		System.out.println();
-		System.out.println("Begin of WilsonEditing Filter");
-		System.out.println();
-		
-	} if (m_subPopulationMode) { //wilsonMode=>1 only subpopulation							
-		
-		reduced.clear();
-		EnumData = m_subpopulation.enumerateInstances();
+    @Override
+    public void setOptions(String[] options) throws Exception {
+        String knnStr = Utils.getOption('M', options);
+        if (knnStr.length() != 0) {
+            setNearestNeighbors(Integer.parseInt(knnStr));
+        } else {
+            setNearestNeighbors(3);
+        }
 
-		while (EnumData.hasMoreElements()) {
-			//1 iterate over subpopulation
-		    i = (Instance) EnumData.nextElement();
-		    //2 iterate over dataset
-		    tempAux = new Instances (getInputFormat());
-		    //3 obtain neighbours
-		    m_NNSearch.setInstances(tempAux);
-		    //TODO: set distancias con kernel => m_NNSearch.getDistances();
-		    neighbours = m_NNSearch.kNearestNeighbours(i, getNearestNeighbors());
-		    //4 compare neighbours			    
-		    if(compareNeighbours(neighbours, i))
-		    	reduced.add(i);			    	
+        String modeStr = Utils.getOption('J', options);
+        if (modeStr.length() != 0) {
+            setWilsonMode(Integer.parseInt(modeStr));
+        } else {
+            setWilsonMode(0);
+        }
+    }
 
-		} if(m_debug) {
-			System.out.println(m_subpopulation.numInstances()+" SVs de la it. anterior");
-			System.out.println(reduced.numInstances()+" SVs quedan");
-		} 	
+    @Override
+    public String[] getOptions() {
+        Vector<String> result = new Vector<String>();
+        result.add("-M");
+        result.add(String.valueOf(getNearestNeighbors()));
+        result.add("-J");
+        result.add(String.valueOf(getWilsonMode()));
+        return result.toArray(new String[result.size()]);
+    }
 
-		
-	} else { //wilsonMode=>0 the whole population
-		
-		reduced.clear();
-		EnumData = getInputFormat().enumerateInstances();
-	
-		for (int count = 0;EnumData.hasMoreElements();count++) {
-			//1 iterate over dataset
-		    i = (Instance) EnumData.nextElement();
-		    //2 avoid distances to himself 
-		    tempAux = new Instances (getInputFormat());
-		    tempAux.delete(count);
-		    //3 obtain neighbours
-		    m_NNSearch.setInstances(tempAux);
-		    //TODO: set distancias con kernel => m_NNSearch.getDistances();
-		    neighbours = m_NNSearch.kNearestNeighbours(i, getNearestNeighbors());
-		    //4 compare neighbours			    
-		    if(compareNeighbours(neighbours, i))
-		    	reduced.add(i);	
-		    
-		} if(m_debug) {
-			System.out.println(getInputFormat().numInstances()+" Prototipos de la it. anterior");
-			System.out.println(reduced.numInstances()+" Prototipos quedan"); 
-		} 
+    /**
+     * Sets the external subpopulation (e.g. inherited Support Vectors) filtered when {@code wilsonMode == 1}.
+     *
+     * @param inst subpopulation instances to filter against the main input dataset
+     */
+    public void setWilsonSubPopulation(Instances inst) {
+        this.m_subpopulation = inst;
+        if (!this.m_subPopulationMode && this.m_debug) {
+            System.err.println("Note: subpopulation assigned while wilsonMode == 0.");
+        }
+    }
 
-	} //return output
-	if(m_subPopulationMode) {
-		if(m_debug)
-			System.out.println("Adding dataset in subpopulation mode");
-		//subpopulation mode also returns the input dataset
-		EnumData = getInputFormat().enumerateInstances();
-		while(EnumData.hasMoreElements())
-			push((Instance) EnumData.nextElement());
-		
-	} EnumData= reduced.enumerateInstances();
-	while(EnumData.hasMoreElements())
-		push((Instance) EnumData.nextElement());
-  }
-	   
-  /**
-   * Main method for running this filter.
-   *
-   * @param args 	should contain arguments to the filter: 
-   * 			use -h for help
-   */
- public static void main(String[] args) {
-    runFilter(new WilsonEditing(), args);
-  }
+    public Instances getWilsonSubPopulation(Instances unused) {
+        return getSubPopulation();
+    }
+
+    public Instances getSubPopulation() {
+        return this.m_subPopulationMode ? this.m_subpopulation : null;
+    }
+
+    public void setWilsonMode(int value) {
+        if (value == 0) {
+            this.m_subPopulationMode = false;
+        } else if (value == 1) {
+            this.m_subPopulationMode = true;
+        } else {
+            throw new IllegalArgumentException("Wilson Editing mode must be 0 or 1, got: " + value);
+        }
+    }
+
+    public int getWilsonMode() {
+        return this.m_subPopulationMode ? 1 : 0;
+    }
+
+    public String nearestNeighborsTipText() {
+        return "The number of nearest neighbors to query.";
+    }
+
+    public void setNearestNeighbors(int value) {
+        if (value >= 1) {
+            this.m_NearestNeighbors = value;
+        } else {
+            throw new IllegalArgumentException("Nearest neighbors must be >= 1, got: " + value);
+        }
+    }
+
+    public int getNearestNeighbors() {
+        return this.m_NearestNeighbors;
+    }
+
+    public void setDebug(boolean debug) {
+        this.m_debug = debug;
+    }
+
+    public boolean getDebug() {
+        return this.m_debug;
+    }
+
+    @Override
+    public boolean setInputFormat(Instances instanceInfo) throws Exception {
+        super.setInputFormat(instanceInfo);
+        super.setOutputFormat(instanceInfo);
+        return true;
+    }
+
+    @Override
+    public boolean input(Instance instance) {
+        if (getInputFormat() == null) {
+            throw new IllegalStateException("No input instance format defined");
+        }
+        if (this.m_NewBatch) {
+            resetQueue();
+            this.m_NewBatch = false;
+        }
+        if (this.m_FirstBatchDone) {
+            push(instance);
+            return true;
+        }
+        bufferInput(instance);
+        return false;
+    }
+
+    @Override
+    public boolean batchFinished() throws Exception {
+        if (getInputFormat() == null) {
+            throw new IllegalStateException("No input instance format defined");
+        }
+        if (!this.m_FirstBatchDone) {
+            doWilson();
+        }
+        flushInput();
+        this.m_NewBatch = true;
+        this.m_FirstBatchDone = true;
+        return numPendingOutput() != 0;
+    }
+
+    public boolean compareNeighbours(Instances neighbours, Instance target) {
+        double halfOfKnn = neighbours.numInstances() / 2.0;
+        int numMatches = 0;
+        for (int j = 0; j < neighbours.numInstances(); j++) {
+            if (neighbours.get(j).classValue() == target.classValue()) {
+                numMatches++;
+                if (numMatches > halfOfKnn) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    protected void printInfo() {
+        if (!this.m_debug) {
+            return;
+        }
+        System.out.println("WilsonEditing k=" + getNearestNeighbors()
+                + ", mode=" + (getWilsonMode() == 0 ? "full-population" : "subpopulation"));
+    }
+
+    protected void doWilson() throws Exception {
+        Instances inputData = getInputFormat();
+        Instances reduced = new Instances(inputData, 0);
+        printInfo();
+        NearestNeighbourSearch nnSearch = new LinearNNSearch();
+
+        if (this.m_subPopulationMode) {
+            // Subpopulation mode (-J 1): query k-NN over the reference prototype pool while pruning only m_subpopulation.
+            if (this.m_subpopulation != null
+                    && this.m_subpopulation.numInstances() > 0
+                    && inputData.numInstances() > 0) {
+                Instances referencePool = new Instances(inputData);
+                nnSearch.setInstances(referencePool);
+                int kEff = Math.min(getNearestNeighbors(), referencePool.numInstances());
+                for (int idx = 0; idx < this.m_subpopulation.numInstances(); idx++) {
+                    Instance candidate = this.m_subpopulation.get(idx);
+                    if (candidate.classIsMissing()) {
+                        continue;
+                    }
+                    Instances neighbours = nnSearch.kNearestNeighbours(candidate, kEff);
+                    if (compareNeighbours(neighbours, candidate)) {
+                        reduced.add(candidate);
+                    }
+                }
+                if (this.m_debug) {
+                    System.out.println(this.m_subpopulation.numInstances()
+                            + " inherited SVs -> " + reduced.numInstances() + " retained");
+                }
+            }
+        } else {
+            // Full-population mode (-J 0): leave-one-out k-NN majority check across all input instances.
+            if (inputData.numInstances() <= 1) {
+                for (int idx = 0; idx < inputData.numInstances(); idx++) {
+                    reduced.add(inputData.get(idx));
+                }
+            } else {
+                int kEff = Math.min(getNearestNeighbors(), inputData.numInstances() - 1);
+                for (int count = 0; count < inputData.numInstances(); count++) {
+                    Instance candidate = inputData.get(count);
+                    if (candidate.classIsMissing()) {
+                        continue;
+                    }
+                    // Exclude the candidate itself before querying its k nearest neighbors.
+                    Instances tempAux = new Instances(inputData);
+                    tempAux.delete(count);
+                    nnSearch.setInstances(tempAux);
+                    Instances neighbours = nnSearch.kNearestNeighbours(candidate, kEff);
+                    if (compareNeighbours(neighbours, candidate)) {
+                        reduced.add(candidate);
+                    }
+                }
+            }
+            if (this.m_debug) {
+                System.out.println(inputData.numInstances()
+                        + " prototypes -> " + reduced.numInstances() + " retained");
+            }
+        }
+
+        // Subpopulation mode outputs the unpruned reference input pool followed by the retained subpopulation.
+        if (this.m_subPopulationMode) {
+            for (int idx = 0; idx < inputData.numInstances(); idx++) {
+                push((Instance) inputData.get(idx).copy());
+            }
+        }
+        for (int idx = 0; idx < reduced.numInstances(); idx++) {
+            push((Instance) reduced.get(idx).copy());
+        }
+    }
+
+    public static void main(String[] args) {
+        runFilter(new WilsonEditing(), args);
+    }
 }

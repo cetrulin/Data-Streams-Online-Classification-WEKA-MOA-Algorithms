@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, dev]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch MOA 2012.08, Weka SMOTE, and LibSVM dependencies
+        run: |
+          cat > /tmp/pom.xml <<EOF
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>local</groupId>
+            <artifactId>legacy-moa-deps</artifactId>
+            <version>1.0</version>
+            <dependencies>
+              <dependency>
+                <groupId>nz.ac.waikato.cms.moa</groupId>
+                <artifactId>moa</artifactId>
+                <version>2012.08</version>
+              </dependency>
+              <dependency>
+                <groupId>nz.ac.waikato.cms.weka</groupId>
+                <artifactId>SMOTE</artifactId>
+                <version>1.0.3</version>
+              </dependency>
+              <dependency>
+                <groupId>nz.ac.waikato.cms.weka</groupId>
+                <artifactId>LibSVM</artifactId>
+                <version>1.0.6</version>
+              </dependency>
+            </dependencies>
+          </project>
+          EOF
+          mvn -B -f /tmp/pom.xml dependency:copy-dependencies -DoutputDirectory=/tmp/moa12-libs
+
+      - name: Compile with strict lint and Javadoc checks
+        run: |
+          mkdir -p build build-docs
+          CP="/tmp/moa12-libs/*:libsvm.jar:moa/classifiers/ilvq/ILVQ.jar"
+          javac -encoding UTF-8 -Xlint:all,-serial,-path -Werror -cp "$CP" -d build \
+            weka/filters/supervised/instance/WilsonEditing.java \
+            moa/classifiers/igngsvm/gng/GEdge.java \
+            moa/classifiers/igngsvm/gng/GUnit.java \
+            moa/classifiers/igngsvm/gng/GNG.java \
+            moa/classifiers/igngsvm/IGNGSVM.java \
+            moa/classifiers/oisvm/OISVM.java
+          javadoc -encoding UTF-8 -Xdoclint:all,-missing -quiet -cp "$CP" -d build-docs \
+            weka/filters/supervised/instance/WilsonEditing.java \
+            moa/classifiers/igngsvm/gng/GEdge.java \
+            moa/classifiers/igngsvm/gng/GUnit.java \
+            moa/classifiers/igngsvm/gng/GNG.java \
+            moa/classifiers/igngsvm/IGNGSVM.java \
+            moa/classifiers/oisvm/OISVM.java
+
+      - name: Run regression suite
+        run: |
+          CP="build:/tmp/moa12-libs/*:libsvm.jar:moa/classifiers/ilvq/ILVQ.jar"
+          javac -encoding UTF-8 -cp "$CP" -d build tests/LegacyAlgorithmsTest.java
+          java -ea -Xmx2g -cp "$CP" LegacyAlgorithmsTest

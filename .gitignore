@@ -1,0 +1,16 @@
+# Java build & Javadoc outputs
+*.class
+build/
+build-docs/
+out/
+target/
+moa/classes/
+weka/classes/
+
+# OS & IDE files
+.DS_Store
+.idea/
+*.iml
+.classpath
+.project
+.settings/
